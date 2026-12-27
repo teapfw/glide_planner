@@ -244,7 +244,8 @@ def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft, di
         "extra": number("extra_percent", "Maximum extra distance", 0, 100) / 100,
     }
     try:
-        points = [flightplan.Point("", float(lat), float(lon)) for lat, lon in body["points"]]
+        points = [flightplan.Point(f"waypoint {i}", float(lat), float(lon))
+                  for i, (lat, lon) in enumerate(body["points"], 1)]
     except (KeyError, TypeError, ValueError):
         points = []
     if (not 2 <= len(points) <= flightplan.MAX_TOKENS

@@ -9,6 +9,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import glide
 import roadmap
 from flightplan import EARTH_NM, Point, distance_nm, project, true_course
 from glide import FT_PER_NM, Aircraft, GlideError, unit_vectors
@@ -151,14 +152,33 @@ class WholePlan(unittest.TestCase):
         path, _ = finish(roadmap.plan(points((10, 179.5), (10, -179.5)), [field(10.1, 180)], PLANE, 8, 2, .1))
         self.assertTrue(all(abs(p.lon) > 179 for p in path))
 
+    def test_every_waypoint_is_kept(self):
+        fields = [field(47.1, 8.3), field(47.5, 9.3), field(47.05, 9.7, 500)]
+        route = points((47, 8), (47.4, 9), (47.4, 9.01), (47, 10), (47, 8))  # a sharp turn, a tiny leg, a return
+        path, nodes = finish(roadmap.plan(route, fields, PLANE, 8, 2, .1))
+        kept = [i for i, p in enumerate(path) if p.kind != "turn"]
+        self.assertEqual([path[i] for i in kept], route)
+        self.assertGreater(len(path), len(route))
+        for a, b, start, end in zip(route, route[1:], kept, kept[1:]):
+            leg = path[start:end + 1]
+            self.assertLessEqual(len(leg) - 2, 2)
+            flown = sum(distance_nm(p, q) for p, q in zip(leg, leg[1:]))
+            self.assertLessEqual(flown, distance_nm(a, b) * 1.1 + .01)
+        self.assertEqual(len(nodes), len(set(map(tuple, nodes))))
+
+    def test_never_a_higher_altitude_integral_than_the_straight_legs(self):
+        rng = np.random.default_rng(2)
+        for _ in range(6):
+            fields = [field(rng.uniform(46.5, 48), rng.uniform(7.5, 10.5), int(rng.integers(0, 4000)))
+                      for _ in range(12)]
+            path, _ = finish(roadmap.plan(BENT, fields, PLANE, 6, 2, .1))
+            safe, nominal = (finish(glide.calculate(p, fields, PLANE)) for p in (path, BENT))
+            self.assertLessEqual(safe["average_ft"] * safe["length_nm"],
+                                 nominal["average_ft"] * nominal["length_nm"] * 1.002)
+
     def test_refusals(self):
-        there_and_back = points((0, 0), (0, 1), (0, 0))
-        with self.assertRaisesRegex(NoSafePath, "round trip"):
-            finish(roadmap.plan(there_and_back, [field(0, 0)], PLANE, 10, 3, .1))
-        with self.assertRaisesRegex(NoSafePath, "too big"):
+        with self.assertRaisesRegex(NoSafePath, "from 0 to 1 is too long"):
             finish(roadmap.plan(points((0, 0), (0, 30)), [field(0, 0)], PLANE, 10, 3, .1))
-        with self.assertRaisesRegex(NoSafePath, "corrections"):
-            finish(roadmap.plan(points((0, 0), (1, .5), (0, 1)), [field(0, 0)], PLANE, 5, 0, .1))
         with self.assertRaises(GlideError):
             finish(roadmap.plan(self.ROUTE, [], PLANE, 10, 3, .1))
 

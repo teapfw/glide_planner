@@ -1,9 +1,11 @@
 """Plan a "safe" path near the nominal route that spends little distance where a high
 altitude is needed to keep a landing field in gliding range.
 
-1. A corridor surrounds the nominal route.
+Each leg between two waypoints is planned by itself, so the path passes every waypoint:
+
+1. A corridor surrounds the leg.
 2. Its nodes come from one fixed worldwide grid, so a node never moves between runs.
-3. An edge joins two nodes if it runs forwards along the route and stays in the corridor.
+3. An edge joins two nodes if it runs forwards along the leg and stays in the corridor.
 4. Focal search finds a path. The first cost is length. The second is the local minimum
    cruise altitude integrated over distance. The state counts the course corrections used.
 
@@ -19,14 +21,14 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from flightplan import EARTH_NM, Point
+from flightplan import EARTH_NM, Point, distance_nm
 from glide import FT_PER_NM, Aircraft, GlideError, sample_route, unit_vectors, usable_fields
 
 GRID_NM = 2.0
 RASTER_NM = 0.5  # resolution of the altitude map that edges are integrated over
 EDGE_STEP_NM = 1.0
 OUTSIDE_NM = 0.75  # slack at the corridor's edge, just over the diagonal of a raster cell
-DIRECTION_NM = 50.0  # stretch of the nominal route that defines "forwards"
+DIRECTION_NM = 50.0  # stretch of the leg that defines "forwards"
 MAX_NODES = 6500
 MAX_WORK = 1.0e9  # rough number of altitude look-ups, up to about a minute
 
@@ -332,33 +334,46 @@ def focal_search(length: np.ndarray, cost: np.ndarray, corrections: int, extra: 
     return None
 
 
-def plan(points: list[Point], airports: list[dict], aircraft: Aircraft,
-         width: float, corrections: int, extra: float):
-    """Generator that returns (points of the safe path, grid nodes), yielding progress."""
-    fields = usable_fields(airports, aircraft)
-    corridor = Corridor(points, width)
-    if np.linalg.norm(corridor.vectors[-1] - corridor.vectors[0]) * EARTH_NM < GRID_NM:
-        raise NoSafePath("A safe path needs a destination away from the departure. "
-                         "Split a round trip into separate plans.")
-    yield "grid", 0, 1
+def plan_leg(start: Point, end: Point, fields: list[dict], aircraft: Aircraft,
+             width: float, corrections: int, extra: float):
+    """Generator that returns ([(lat, lon) of each course correction], grid nodes)."""
+    corridor = Corridor([start, end], width)
     expected = (corridor.length * 2 * width + math.pi * width ** 2) / GRID_NM ** 2  # with rounded ends
     if expected > MAX_NODES or expected ** 2 * corridor.length / 6 > MAX_WORK:
-        raise NoSafePath("The corridor is too big to search for a safe path. "
-                         "Make it narrower, or split the route into shorter plans.")
+        raise NoSafePath(f"The leg from {start.ident} to {end.ident} is too long to search with a corridor "
+                         "this wide. Make the corridor narrower, or add a waypoint to split the leg.")
     nodes = grid_nodes(corridor)
     chart = AltitudeMap(corridor, fields, aircraft)
-    yield "grid", 1, 1
-
-    ends = corridor.samples[[0, -1], :2]
-    places = np.concatenate([ends[:1], nodes, ends[1:]])
+    places = np.concatenate([[(start.lat, start.lon)], nodes, [(end.lat, end.lon)]])
     length, cost = yield from build_edges(unit_vectors(places[:, 0], places[:, 1]), corridor, chart)
-    yield "path", 0, 1
     path = focal_search(length, cost, corrections, extra)
-    if path is None:
-        raise NoSafePath("No safe path fits inside the corridor with that many course corrections. "
-                         "Allow more corrections or a wider corridor.")
-    yield "path", 1, 1
-    names = [points[0].ident, *(f"Turn {i}" for i in range(1, len(path) - 1)), points[-1].ident]
-    route = [Point(name, float(places[n][0]), float((places[n][1] + 180) % 360 - 180))
-             for name, n in zip(names, path)]
-    return route, nodes
+    if path is None:  # not expected, since the straight leg is always one of the edges
+        raise NoSafePath(f"No path was found from {start.ident} to {end.ident}.")
+    return [tuple(map(float, places[n])) for n in path[1:-1]], nodes
+
+
+def plan(points: list[Point], airports: list[dict], aircraft: Aircraft,
+         width: float, corrections: int, extra: float):
+    """Generator that returns (points of the safe path, grid nodes), yielding progress.
+
+    Every point of the nominal route is kept. `corrections` and `extra` apply to each leg.
+    Points added in between have the kind "turn".
+    """
+    fields = usable_fields(airports, aircraft)
+    legs = list(zip(points, points[1:]))
+    route, grids = [points[0]], [np.empty((0, 2))]
+    for i, (start, end) in enumerate(legs):
+        yield "legs", i * 100, len(legs) * 100
+        if distance_nm(start, end) >= GRID_NM:  # shorter legs have nothing to gain
+            work = plan_leg(start, end, fields, aircraft, width, corrections, extra)
+            while True:
+                try:
+                    _, done, total = next(work)
+                except StopIteration as stop:
+                    turns, nodes = stop.value
+                    break
+                yield "legs", i * 100 + 99 * done // total, len(legs) * 100
+            route += [Point("", lat, lon, kind="turn") for lat, lon in turns]
+            grids.append(nodes)
+        route.append(end)
+    return route, np.unique(np.concatenate(grids), axis=0)  # corridors overlap at the waypoints

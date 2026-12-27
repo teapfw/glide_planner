@@ -145,7 +145,7 @@
       ["Minimum cruise altitude", (p) => `${feet(p.altitude_ft)} ft`],
       ["Average lowest safe altitude", (p) => `${feet(p.average_ft)} ft`],
       ["Distance", (p) => `${p.length_nm.toFixed(1)} nm`],
-      ["Course corrections", (p) => String(p.turns.length)],
+      ["Added course corrections", (p) => String(p.turns.length)],
     ];
     $("glide-compare").tBodies[0].replaceChildren(...rows.map(([name, value]) => {
       const row = document.createElement("tr");
@@ -211,9 +211,7 @@
       : "Downloading the airport list…",
     route: (done, total) => `Checking landing fields, ${done} of ${total} stretches`,
     search: (done, total) => `Finding the lowest altitude, step ${done} of ${total}`,
-    grid: () => "Laying out the search points…",
-    edges: (done, total) => `Measuring possible legs, point ${done} of ${total}`,
-    path: () => "Searching for the safe path…",
+    legs: (done, total) => `Planning a safe path, leg ${Math.floor(done / 100) + 1} of ${total / 100}`,
   };
 
   function showProgress({ stage, done, total }) {

@@ -79,15 +79,14 @@
 
       <h3>3. Safe path</h3>
       <div class="fields">
-        <label for="corridor-nm">Corridor each side of the route</label>
+        <label for="corridor-nm">Corridor each side of a leg</label>
         <span><input type="number" id="corridor-nm" min="2" max="50" step="any" value="10" required> nm</span>
-        <label for="corrections">Maximum course corrections</label>
+        <label for="corrections">Course corrections per leg, at most</label>
         <span><input type="number" id="corrections" min="0" max="10" step="1" value="3" required></span>
-        <label for="extra-percent">Maximum extra distance</label>
+        <label for="extra-percent">Extra distance per leg, at most</label>
         <span><input type="number" id="extra-percent" min="0" max="100" step="any" value="10" required> %</span>
       </div>
-      <small>Extra distance is measured from the shortest path the corridor allows. Only the departure and
-        destination are fixed, so the safe path can skip your other waypoints.</small>
+      <small>Each leg is planned by itself, so the safe path passes through all your waypoints.</small>
       <p><label><input type="checkbox" id="show-grid"> Debug: show search points</label></p>
       <div class="row"><button type="submit" class="primary" id="glide-run" disabled>Calculate</button></div>
       <small id="glide-hint">Show a flight plan on the map first.</small>

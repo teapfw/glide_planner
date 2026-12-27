@@ -167,7 +167,7 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft):
         "altitude_ft": high,
         "safe_ratio": aircraft.safe_ratio,
         "samples": samples,
-        "turns": [(p.lat, p.lon) for p in points[1:-1]],
+        "turns": [(p.lat, p.lon) for p in points if p.kind == "turn"],
         "length_nm": samples[-1][2],
         # Mean over distance of the lowest safe altitude at each point.
         "average_ft": float(np.trapezoid(local, [s[2] for s in samples]) / samples[-1][2]),
