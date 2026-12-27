@@ -165,7 +165,7 @@
     ring.setStyle({ color: short ? SHORT_COLOR : FIELD_COLOR });
     glideLine.setStyle({ color: short ? SHORT_COLOR : "#111" });
     previewText.textContent =
-      `${label(airport)}, ${nm.toFixed(1)} nm\nMinimum safe altitude ${feet(Math.ceil(lowest.ft))} ft\n${along.toFixed(1)} nm along`;
+      `${label(airport)}, ${nm.toFixed(1)} nm\nMinimum glide altitude ${feet(Math.ceil(lowest.ft))} ft\n${along.toFixed(1)} nm along`;
     // Beside the dialog, put the label on the right so the dialog does not cover it.
     const dialog = $("plan"), tip = pathDot.getTooltip();
     const edge = dialog.open ? dialog.offsetLeft + dialog.offsetWidth : 0;
