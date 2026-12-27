@@ -9,6 +9,8 @@ import time
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import airports
@@ -125,6 +127,29 @@ class Altitude(unittest.TestCase):
                                          Aircraft(10, 2000, False, 25)))
         self.assertIn(("route", 61, 61), seen)
         self.assertEqual(seen[-1][1], seen[-1][2])
+
+
+class HighestParts(unittest.TestCase):
+    def test_by_hand(self):
+        # A ramp up and down over 20 nm: the top tenth is the 2 nm around the peak.
+        peaks = glide.highest_parts([0, 10, 20], [0, 1000, 0])
+        self.assertAlmostEqual(peaks["above_ft"], 900, 3)
+        np.testing.assert_allclose(peaks["spans"], [[9, 11]], atol=1e-4)
+
+    def test_random_profiles(self):
+        rng = np.random.default_rng(4)
+        for _ in range(50):
+            along = np.concatenate([[0], np.cumsum(rng.uniform(.05, 1, 80))])
+            altitude = rng.uniform(1000, 20000, 81)
+            peaks = glide.highest_parts(along, altitude)
+            self.assertAlmostEqual(sum(b - a for a, b in peaks["spans"]), along[-1] / 10, 4)
+            nm = np.linspace(0, along[-1], 5000)[1:-1]  # a span may start or end right at the ends
+            marked = np.any([(nm > a) & (nm < b) for a, b in peaks["spans"]], axis=0)
+            height = np.interp(nm, along, altitude)
+            self.assertGreaterEqual(height[marked].min(), height[~marked].max() - 1)
+
+    def test_flat_profile_has_no_highest_part(self):
+        self.assertEqual(glide.highest_parts([0, 5, 10], [700, 700, 700])["spans"], [])
 
 
 def raw(kind=2, surface=0, length=1000, elevation=100, **runway):

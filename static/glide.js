@@ -6,6 +6,7 @@
   const FIELD_COLOR = "#1a7f37";
   const FT_PER_NM = 1852 / 0.3048;
   const SAFE_COLOR = "#1d5fa8";
+  const PEAK_COLOR = "#c2410c";
   const HOVER_PX = 30; // how close the cursor must be to the path
   const $ = (id) => document.getElementById(id);
   const form = $("aircraft-form"), button = $("glide-run"), bar = $("glide-bar");
@@ -149,11 +150,27 @@
       .filter(Boolean).join(", ");
   }
 
+  // The part of a path between two distances, as [lat, lon] points.
+  function slicePath({ samples }, from, to) {
+    const at = (nm) => {
+      const i = Math.max(1, samples.findIndex((s) => s[2] >= nm - 1e-9));
+      const a = samples[i - 1], b = samples[i], t = (nm - a[2]) / (b[2] - a[2]);
+      return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+    };
+    return [at(from), ...samples.filter((s) => s[2] > from && s[2] < to).map(([lat, lon]) => [lat, lon]), at(to)];
+  }
+
   function drawSafePath(path) {
     const line = (color, weight) => L.polyline(path.samples.map(([lat, lon]) => [lat, lon]),
       { color, weight, opacity: 0.9, interactive: false }).addTo(pathLayer);
     line("#fff", 8);
     line(SAFE_COLOR, 4);
+    // A wide line with very short dashes looks like hash marks across the path.
+    for (const [from, to] of path.peaks.spans) {
+      L.polyline(slicePath(path, from, to), {
+        color: PEAK_COLOR, weight: 16, dashArray: "2.5 5", lineCap: "butt", smoothFactor: 0, noClip: true, interactive: false,
+      }).addTo(pathLayer);
+    }
     path.turns.forEach(([lat, lon], index) => {
       const near = path.samples.find((s) => Math.abs(s[0] - lat) < 1e-6 && Math.abs((s[1] - lon) % 360) < 1e-6);
       const tip = document.createElement("span");
@@ -197,6 +214,8 @@
     drawGrid(data.grid, result.samples[0][1]);
     showComparison(data);
     $("glide-which").textContent = data.safe ? " on the safe path" : " on the nominal path";
+    $("peak-key").hidden = !data.safe;
+    if (data.safe) $("peak-above").textContent = `${feet(data.safe.peaks.above_ft)} ft`;
     $("glide-notes").replaceChildren(...data.notes.map((text) => {
       const item = document.createElement("li");
       item.textContent = text;
