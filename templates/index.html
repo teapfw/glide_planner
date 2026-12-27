@@ -75,7 +75,7 @@
         <span><input type="number" id="safety-percent" min="0" max="90" step="any" value="25" required> %</span>
       </div>
       <p><label><input type="checkbox" id="unpaved-ok"> Allow grass and other unpaved strips</label></p>
-      <small>The safety factor is taken off the glide ratio: 10:1 with 25% is planned as 7.5:1.</small>
+      <small>The safety factor is taken off the glide ratio; eg., 10:1 with 25% is planned as 7.5:1.</small>
 
       <h3>3. Safe path</h3>
       <div class="fields">
@@ -88,10 +88,10 @@
         <label for="extra-percent">Extra distance per leg, at most</label>
         <span><input type="number" id="extra-percent" min="0" max="100" step="any" value="10" required> %</span>
       </div>
-      <small>You never cruise below the minimum altitude, so where it already keeps a landing field in reach, the
+      <!-- <small>You never cruise below the minimum altitude, so where it already keeps a landing field in reach, the
         path does not turn towards airports.</small>
       <small>Each leg is planned by itself, so the safe path passes through all your waypoints.
-        The dashed blue outline on the map shows the corridor it must stay in.</small>
+        The dashed blue outline on the map shows the corridor it must stay in.</small> -->
       <p><label><input type="checkbox" id="avoid-b"> Avoid class B</label></p>
       <small>Keeps the path out of places where the minimum glide altitude is inside class B. Passing below or
         above is fine, and so is staying within 2 nm of your own route where that already crosses class B.
