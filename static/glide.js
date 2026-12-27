@@ -22,6 +22,22 @@
   const gridLayer = L.layerGroup();
   const gridCanvas = L.canvas(); // thousands of points are too many for SVG
 
+  // Leaflet rounds the points of a line to whole pixels, which visibly bends shapes as small as
+  // the tape. These lines and polygons keep the fractions.
+  const exact = {
+    _projectLatlngs(places, result, bounds) {
+      if (!(places[0] instanceof L.LatLng)) {
+        for (const part of places) this._projectLatlngs(part, result, bounds);
+        return;
+      }
+      const origin = this._map.getPixelOrigin();
+      const points = places.map((place) => this._map.project(place).subtract(origin));
+      points.forEach((point) => bounds.extend(point));
+      result.push(points);
+    },
+  };
+  const ExactLine = L.Polyline.extend(exact), ExactPolygon = L.Polygon.extend(exact);
+
   let plan = null;
   let tape = null; // the marked parts of the safe path: { parts, stripes }
   let result = null; // the path the cursor follows: the safe one, or the nominal one if there is none
@@ -170,6 +186,9 @@
     const zoom = map.getZoom(), half = TAPE_PX / 2;
     const view = map.getPixelBounds(), pad = L.point(200, 200);
     const visible = L.bounds(view.min.subtract(pad), view.max.add(pad));
+    // Each stripe is built from rows across the tape. Trimming every row to the tape's rounded
+    // outline keeps the slant the same right up to the ends.
+    const rows = Array.from({ length: 13 }, (_, k) => half * (k / 6 - 1));
     const stripes = [];
     for (const part of tape.parts) {
       const points = part.map((place) => map.project(place, zoom));
@@ -177,20 +196,26 @@
       for (let i = 1; i < points.length; i++) along.push(along[i - 1] + points[i].distanceTo(points[i - 1]));
       const length = along[along.length - 1];
       let i = 1;
-      // The place `distance` along the tape and `side` pixels to the side of its middle.
-      const corner = (distance, side) => {
-        const d = Math.min(length, Math.max(0, distance));
+      // The place `d` along the tape and `side` pixels to the side of its middle. Before the
+      // start and after the end, the tape carries on straight.
+      const corner = (d, side) => {
         while (i < points.length - 1 && along[i] < d) i++;
         while (i > 1 && along[i - 1] > d) i--;
         const a = points[i - 1], b = points[i], size = along[i] - along[i - 1] || 1;
         const x = (b.x - a.x) / size, y = (b.y - a.y) / size, t = d - along[i - 1];
         return L.point(a.x + x * t - y * side, a.y + y * t + x * side);
       };
-      for (let start = -half; start < length + half; start += 2 * STRIPE_PX) {
-        const first = corner(start - half, -half);
-        if (!visible.contains(first)) continue;
-        stripes.push([[first, corner(start - half + STRIPE_PX, -half),
-          corner(start + half + STRIPE_PX, half), corner(start + half, half)].map((p) => map.unproject(p, zoom))]);
+      for (let start = -2 * half; start < length + 2 * half; start += 2 * STRIPE_PX) {
+        if (!visible.contains(corner(start, 0))) continue;
+        const left = [], right = [];
+        for (const side of rows) {
+          const cap = Math.sqrt(half * half - side * side); // how far the rounded end reaches here
+          const from = Math.max(start + side, -cap), to = Math.min(start + side + STRIPE_PX, length + cap);
+          if (from >= to) continue;
+          left.push(corner(from, side));
+          right.unshift(corner(to, side));
+        }
+        if (left.length > 1) stripes.push([[...left, ...right].map((p) => map.unproject(p, zoom))]);
       }
     }
     tape.stripes.setLatLngs(stripes);
@@ -198,15 +223,15 @@
   map.on("moveend", drawStripes); // also fires after zooming
 
   function drawSafePath(path) {
-    const line = (color, weight) => L.polyline(path.samples.map(([lat, lon]) => [lat, lon]),
+    const line = (color, weight) => new ExactLine(path.samples.map(([lat, lon]) => [lat, lon]),
       { color, weight, opacity: 0.9, interactive: false }).addTo(pathLayer);
     line("#fff", 8);
     line(SAFE_COLOR, 4);
     const parts = path.peaks.spans.map(([from, to]) => slicePath(path, from, to));
     for (const [color, weight] of [[TAPE_DARK, TAPE_PX + 3], [TAPE_LIGHT, TAPE_PX]]) {
-      L.polyline(parts, { color, weight, opacity: 1, lineCap: "round", smoothFactor: 0, interactive: false }).addTo(pathLayer);
+      new ExactLine(parts, { color, weight, opacity: 1, lineCap: "round", smoothFactor: 0, interactive: false }).addTo(pathLayer);
     }
-    const stripes = L.polygon([], { stroke: false, fillColor: TAPE_DARK, fillOpacity: 1, smoothFactor: 0, interactive: false })
+    const stripes = new ExactPolygon([], { stroke: false, fillColor: TAPE_DARK, fillOpacity: 1, smoothFactor: 0, interactive: false })
       .addTo(pathLayer);
     tape = { parts, stripes };
     drawStripes();
