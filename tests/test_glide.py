@@ -9,8 +9,6 @@ import time
 import unittest
 from pathlib import Path
 
-import numpy as np
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import airports
@@ -90,7 +88,7 @@ class Altitude(unittest.TestCase):
 
     def test_high_nearby_field_is_skipped_when_out_of_reach(self):
         result = solve([(0, 0), (0, .1)], [field(0, .05, elev=9000, ident="HIGH"), field(0, .2, ident="LOW")])
-        self.assertEqual([a["ident"] for a in result["airports"]], ["LOW"])
+        self.assertEqual({result["airports"][i]["ident"] for i in result["assigned"]}, {"LOW"})
 
     def test_landing_constraints(self):
         short, grass = field(0, 0, paved=1000, ident="SHORT"), field(0, .1, paved=0, unpaved=3000, ident="GRASS")
@@ -149,38 +147,35 @@ class MinimumAltitude(unittest.TestCase):
         self.assertTrue(high["limit"]["by_floor"])
         self.assertAlmostEqual(high["limit"]["needed_ft"], free["altitude_ft"], delta=1)
         self.assertAlmostEqual(high["average_ft"], 25000)
-        self.assertEqual(high["peaks"]["spans"], [])
         self.assertEqual(self.solve(glide.MAX_ALTITUDE_FT)["altitude_ft"], glide.MAX_ALTITUDE_FT)
 
-    def test_only_parts_above_the_minimum_are_marked(self):
-        floor = self.solve()["altitude_ft"] - 1000  # above it for about 3 nm, half of a tenth of the route
-        peaks = self.solve(floor)["peaks"]
-        self.assertAlmostEqual(peaks["above_ft"], floor, delta=1)
-        self.assertLess(sum(b - a for a, b in peaks["spans"]), 6)
-        self.assertGreater(sum(b - a for a, b in peaks["spans"]), 1)
 
+class Choices(unittest.TestCase):
+    def test_same_answer_as_calculating_at_that_altitude(self):
+        rng = random.Random(8)
+        for _ in range(15):
+            route = [Point("", rng.uniform(46, 48), rng.uniform(7, 11)) for _ in range(3)]
+            fields = [field(rng.uniform(45.5, 48.5), rng.uniform(6.5, 11.5), rng.randint(0, 5000), ident=str(i))
+                      for i in range(25)]
+            plane = Aircraft(10, 2000, False, 0)
+            free = finish(glide.calculate(route, fields, plane))[1]
+            for altitude in (free["altitude_ft"], free["altitude_ft"] + 2500,
+                             min(free["altitude_ft"] * 2, glide.MAX_ALTITUDE_FT)):
+                asked = finish(glide.calculate(route, fields, plane, altitude))[1]
+                for i, choices in enumerate(free["choices"]):
+                    self.assertEqual([c[1] for c in choices], sorted(c[1] for c in choices))
+                    index = [c[0] for c in choices if c[1] <= altitude + .06][-1]
+                    self.assertEqual(free["airports"][index]["ident"],
+                                     asked["airports"][asked["assigned"][i]]["ident"])
+            # Just below the calculated altitude, some stretch has nothing in reach.
+            self.assertTrue(any(c[0][1] > free["altitude_ft"] - 1.1 for c in free["choices"]))
 
-class HighestParts(unittest.TestCase):
-    def test_by_hand(self):
-        # A ramp up and down over 20 nm: the top tenth is the 2 nm around the peak.
-        peaks = glide.highest_parts([0, 10, 20], [0, 1000, 0])
-        self.assertAlmostEqual(peaks["above_ft"], 900, 3)
-        np.testing.assert_allclose(peaks["spans"], [[9, 11]], atol=1e-4)
-
-    def test_random_profiles(self):
-        rng = np.random.default_rng(4)
-        for _ in range(50):
-            along = np.concatenate([[0], np.cumsum(rng.uniform(.05, 1, 80))])
-            altitude = rng.uniform(1000, 20000, 81)
-            peaks = glide.highest_parts(along, altitude)
-            self.assertAlmostEqual(sum(b - a for a, b in peaks["spans"]), along[-1] / 10, 4)
-            nm = np.linspace(0, along[-1], 5000)[1:-1]  # a span may start or end right at the ends
-            marked = np.any([(nm > a) & (nm < b) for a, b in peaks["spans"]], axis=0)
-            height = np.interp(nm, along, altitude)
-            self.assertGreaterEqual(height[marked].min(), height[~marked].max() - 1)
-
-    def test_flat_profile_has_no_highest_part(self):
-        self.assertEqual(glide.highest_parts([0, 5, 10], [700, 700, 700])["spans"], [])
+    def test_local_altitude_by_hand(self):
+        result = finish(glide.calculate([Point("", 0, 0), Point("", 0, 1)], [field(0, 0, 500)],
+                                        Aircraft(10, 2000, False, 0)))[1]
+        self.assertEqual(len(result["local_ft"]), len(result["samples"]))
+        for (_, _, nm), altitude in zip(result["samples"], result["local_ft"]):
+            self.assertAlmostEqual(altitude, 500 + nm * FT_PER_NM / 10, delta=.2)
 
 
 def raw(kind=2, surface=0, length=1000, elevation=100, **runway):

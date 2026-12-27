@@ -110,8 +110,15 @@
         <thead><tr><th></th><th class="num safe-key">Safe</th><th class="num nominal-key">Nominal</th></tr></thead>
         <tbody></tbody>
       </table>
-      <p id="peak-key"><small><span class="tape"></span> <span id="peak-text"></span></small></p>
       <p><small id="glide-limit"></small></p>
+      <h3><label for="cruise-ft">Try a cruise altitude</label></h3>
+      <div class="cruise">
+        <input type="range" id="cruise-ft" step="100">
+        <output id="cruise-value" for="cruise-ft"></output>
+      </div>
+      <p><small><span class="tape short"></span> <span id="short-text"></span></small></p>
+      <p><small><span class="tape"></span> <span id="tight-text"></span></small></p>
+      <div class="row"><button type="button" id="cruise-reset">Back to the minimum</button></div>
       <p class="caution">Assumes still air, level cruise at this altitude for the whole route, and no terrain
         in the way. Check terrain, wind, and the climb and descent yourself.</p>
       <table>

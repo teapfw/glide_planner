@@ -38,6 +38,14 @@
   border: 1.5px solid #b08d57; border-radius: 6px; box-sizing: border-box;
   background: repeating-linear-gradient(45deg, #b08d57 0 4px, #f7e7bd 4px 8px);
 }
+#plan .tape.short {
+  border-color: #c0483d;
+  background: repeating-linear-gradient(45deg, #c0483d 0 4px, #fbdcd6 4px 8px);
+}
+#plan .cruise { display: flex; align-items: center; gap: 10px; }
+#plan .cruise input { flex: 1; min-width: 0; }
+#plan .cruise output { min-width: 78px; text-align: right; font-weight: 600; }
+#plan .none { color: #b3392e; }
 #plan .safe-key { color: #1d5fa8; }
 #plan .nominal-key { color: #c2189b; }
 .glide-tip { font-weight: 600; white-space: pre; }

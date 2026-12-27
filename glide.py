@@ -19,7 +19,6 @@ FT_PER_NM = 1852 / 0.3048
 MAX_ALTITUDE_FT = 60_000
 MAX_ROUTE_NM = 10_000
 STEP_NM = 1.0
-PEAK_SHARE = 0.1  # part of the distance that is marked as needing the most altitude
 
 
 class GlideError(ValueError):
@@ -81,41 +80,6 @@ def usable_fields(airports: list[dict], aircraft: Aircraft) -> list[dict]:
     if not fields:
         raise GlideError("No airport in OpenAIP meets these landing requirements.")
     return fields
-
-
-def highest_parts(along, altitude, share: float = PEAK_SHARE) -> dict:
-    """The `share` of the distance with the highest altitude, which runs straight between samples.
-
-    Returns {"above_ft": the altitude all of it is above, "spans": [[from nm, to nm], ...]}.
-    """
-    along, altitude = np.asarray(along, float), np.asarray(altitude, float)
-    start, end = altitude[:-1], altitude[1:]
-    lowest, highest = np.minimum(start, end), np.maximum(start, end)
-    rise = np.maximum(highest - lowest, 1e-9)
-
-    def part_above(level):
-        """How much of each stretch is above the level, from 0 to 1."""
-        return np.clip((highest - level) / rise, 0, 1)
-
-    low, high = altitude.min(), altitude.max()
-    for _ in range(60):
-        level = (low + high) / 2
-        if part_above(level) @ np.diff(along) > share * along[-1]:
-            low = level
-        else:
-            high = level
-    spans = []
-    for i, part in enumerate(part_above(high)):
-        if part <= 0:
-            continue
-        nm = part * (along[i + 1] - along[i])
-        # The part above is at the higher end of the stretch.
-        span = [along[i], along[i] + nm] if start[i] > end[i] else [along[i + 1] - nm, along[i + 1]]
-        if spans and span[0] - spans[-1][1] < 1e-6:
-            spans[-1][1] = float(span[1])
-        else:
-            spans.append([float(v) for v in span])
-    return {"above_ft": float(high), "spans": spans}
 
 
 def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, floor_ft: float = -math.inf):
@@ -187,10 +151,18 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, flo
     # The stretch that sets the altitude is the one whose cheapest option costs the most.
     cheapest = np.minimum.reduceat(needed, starts)
     limit = int(np.argmax(cheapest))
-    local = np.maximum(local, floor_ft)
     used, assigned = {}, []
     for option in chosen:
         assigned.append(used.setdefault(int(field[option]), len(used)))
+
+    # What the map needs to do the same for any other altitude: the options of each stretch
+    # that some altitude would choose, from the least altitude needed to the most.
+    choices = []
+    for start, (keep, nm) in zip(starts, options):
+        ask = needed[start:start + len(keep)]
+        later = np.append(np.minimum.accumulate(ask[::-1])[::-1][1:], np.inf)
+        choices.append([[used.setdefault(int(keep[k]), len(used)), round(float(ask[k]), 1)]
+                        for k in np.flatnonzero((ask < later) & (ask <= MAX_ALTITUDE_FT))])
 
     landing = []
     for index in used:
@@ -211,10 +183,11 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, flo
         "turns": [(p.lat, p.lon) for p in points if p.kind == "turn"],
         "length_nm": samples[-1][2],
         # Mean over distance of the lowest allowed altitude at each point.
-        "average_ft": float(np.trapezoid(local, [s[2] for s in samples]) / samples[-1][2]),
-        "peaks": highest_parts([s[2] for s in samples], local),
+        "average_ft": float(np.trapezoid(np.maximum(local, floor_ft), [s[2] for s in samples]) / samples[-1][2]),
+        "local_ft": [round(v, 1) for v in local],  # lowest altitude with a field in reach, at each sample
+        "choices": choices,  # [index into airports, altitude needed] for each stretch
         "assigned": assigned,  # index into airports for each stretch between two samples
-        "airports": landing,
+        "airports": landing,  # the assigned ones first
         "spans": spans,
         "limit": {"airport": assigned[limit], "at_nm": samples[limit][2],
                   "distance_nm": float(distance[chosen[limit]]),
