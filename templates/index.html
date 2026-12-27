@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glide Planner</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; font: 14px/1.45 system-ui, sans-serif; }
+  #notice { padding: 10px 16px; background: #fff3cd; color: #533f03; border-bottom: 1px solid #e6d28a; }
+  #notice[hidden] { display: none; }
+  #map { flex: 1; min-height: 0; }
+  .panel { padding: 6px 10px; background: #fff; color: #222; border-radius: 4px; box-shadow: 0 1px 5px rgba(0,0,0,.4); }
+  .panel label { display: flex; align-items: center; gap: 8px; }
+  .coords { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div id="notice" role="status" {% if has_key %}hidden{% endif %}>
+  {%- if not has_key -%}
+  <strong>Aviation layer is off: no OpenAIP API key.</strong>
+  Create a free API client in your profile at
+  <a href="https://www.openaip.net" target="_blank" rel="noopener">openaip.net</a>,
+  put the key in <code>.env</code> as <code>OPENAIP_API_KEY=…</code>, then restart the app.
+  {%- endif -%}
+</div>
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+const HAS_KEY = {{ has_key | tojson }};
+const MIN_ZOOM = {{ min_zoom }}, MAX_ZOOM = {{ max_zoom }};
+const VIEW_KEY = "glide-planner-view";
+
+// Reopen where the user left off.
+let view = { lat: 40, lng: -40, zoom: 3 };
+try {
+  const saved = JSON.parse(localStorage.getItem(VIEW_KEY));
+  if (saved && [saved.lat, saved.lng, saved.zoom].every(Number.isFinite)) view = saved;
+} catch { /* ignore a corrupt or unavailable store */ }
+
+const map = L.map("map", {
+  minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, worldCopyJump: true,
+  inertiaMaxSpeed: 800,  // px/s, a glide of ~470 px; uncapped, a flick crosses the globe
+  maxBounds: [[-85.06, -Infinity], [85.06, Infinity]],
+}).setView([view.lat, view.lng], view.zoom);
+
+map.on("moveend", () => {
+  const c = map.getCenter();
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
+  } catch { /* storage may be blocked */ }
+});
+
+const OSM = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+const street = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+  { maxZoom: MAX_ZOOM, attribution: OSM }).addTo(map);
+const terrain = L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+  { maxZoom: MAX_ZOOM, attribution: OSM + ', SRTM | &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)' });
+
+const notice = document.getElementById("notice");
+let checking = false;
+async function explainFailure(event) {
+  // <img> errors carry no detail, so ask the server why, one request at a time.
+  if (checking) return;
+  checking = true;
+  try {
+    const res = await fetch(event.tile.src);
+    if (!res.ok) {
+      notice.textContent = (await res.json()).error;
+      notice.hidden = false;
+    }
+  } catch {
+    notice.textContent = "The Glide Planner server is not responding. Is app.py still running?";
+    notice.hidden = false;
+  } finally {
+    setTimeout(() => { checking = false; }, 5000);
+  }
+}
+
+function aviationLayer(name) {
+  const layer = L.tileLayer(`/tiles/${name}/{z}/{x}/{y}.png`, {
+    minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, zIndex: 10,
+    attribution: 'Aviation data &copy; <a href="https://www.openaip.net">OpenAIP</a> (CC BY-NC 4.0)',
+  });
+  layer.on("tileerror", explainFailure);
+  layer.on("tileload", () => { if (!checking) notice.hidden = true; });
+  return layer;
+}
+
+const overlays = {};
+if (HAS_KEY) {
+  const charts = aviationLayer("openaip").addTo(map);
+  const hotspots = aviationLayer("hotspots");
+  overlays["OpenAIP charts"] = charts;
+  overlays["Thermal hotspots"] = hotspots;
+
+  const opacity = L.control({ position: "topright" });
+  opacity.onAdd = () => {
+    const el = L.DomUtil.create("div", "panel");
+    el.innerHTML = '<label>Chart opacity <input type="range" min="0.2" max="1" step="0.05" value="1"></label>';
+    L.DomEvent.disableClickPropagation(el);
+    el.querySelector("input").addEventListener("input", (e) => {
+      charts.setOpacity(+e.target.value);
+      hotspots.setOpacity(+e.target.value);
+    });
+    return el;
+  };
+  opacity.addTo(map);
+}
+L.control.layers({ "Street": street, "Terrain": terrain }, overlays, { collapsed: false }).addTo(map);
+L.control.scale().addTo(map);
+
+const coords = L.control({ position: "bottomleft" });
+coords.onAdd = () => {
+  const el = L.DomUtil.create("div", "panel coords");
+  const show = (p) => {
+    const w = p.wrap();
+    el.textContent = `${w.lat.toFixed(4)}, ${w.lng.toFixed(4)} · zoom ${map.getZoom()}`;
+  };
+  map.on("mousemove", (e) => show(e.latlng));
+  map.on("zoomend", () => show(map.getCenter()));
+  show(map.getCenter());
+  return el;
+};
+coords.addTo(map);
+</script>
+</body>
+</html>
