@@ -130,27 +130,42 @@
     return rangeNm(i) + t * (rangeNm(other) - rangeNm(i));
   }
 
+  // The lowest altitude that keeps a landing field in reach at a place on stretch i, and that field.
+  function lowestSafe(here, i) {
+    let best = { ft: Infinity };
+    for (const options of result.choices.slice(Math.max(0, i - 1), i + 2)) {
+      for (const [index] of options) {
+        const airport = result.airports[index];
+        const nm = map.distance(here, [airport.lat, airport.lng]) / 1852;
+        const ft = airport.elev_ft + nm * FT_PER_NM / result.safe_ratio;
+        if (ft < best.ft) best = { ft, airport };
+      }
+    }
+    return best;
+  }
+
   function showPreview(event) {
     if (!result) return;
     const { i, t, px } = nearestOnPath(event.latlng);
     if (!(px <= HOVER_PX)) { hidePreview(); return; }
     const a = result.samples[i], b = result.samples[i + 1];
     const [lat, lon, along] = a.map((v, k) => v + t * (b[k] - v));
-    const airport = result.airports[cruise.assigned[i]];
-    const here = L.latLng(lat, lon), there = L.latLng(airport.lat, airport.lng);
+    const here = L.latLng(lat, lon), lowest = lowestSafe(here, i);
+    const reached = cruise.reached[i], short = !reached && lowest.ft > cruise.ft;
+    const airport = reached ? result.airports[cruise.assigned[i]] : lowest.airport;
+    const there = L.latLng(airport.lat, airport.lng);
     const nm = map.distance(here, there) / 1852;
-    let spare = cruise.ft - airport.elev_ft - nm * FT_PER_NM / result.safe_ratio;
-    if (cruise.reached[i]) spare = Math.max(0, spare); // no "-0 ft" from rounding
 
     pathDot.setLatLng(here);
     glideLine.setLatLngs([here, there]);
     // Never let blending draw the ring short of a field in reach, or up to one that is not.
-    const range = smoothRangeNm(i, along);
-    ring.setLatLng(here).setRadius((spare < 0 ? Math.min(range, nm) : Math.max(range, nm)) * 1852);
-    ring.setStyle({ color: spare < 0 ? SHORT_COLOR : FIELD_COLOR });
-    glideLine.setStyle({ color: spare < 0 ? SHORT_COLOR : "#111" });
+    const range = reached ? smoothRangeNm(i, along)
+      : Math.max(0, cruise.ft - airport.elev_ft) * result.safe_ratio / FT_PER_NM;
+    ring.setLatLng(here).setRadius((short ? Math.min(range, nm) : Math.max(range, nm)) * 1852);
+    ring.setStyle({ color: short ? SHORT_COLOR : FIELD_COLOR });
+    glideLine.setStyle({ color: short ? SHORT_COLOR : "#111" });
     previewText.textContent =
-      `${label(airport)}, ${nm.toFixed(1)} nm\n${feet(Math.abs(spare))} ft ${spare < 0 ? "too low" : "to spare"}\n${along.toFixed(1)} nm along`;
+      `${label(airport)}, ${nm.toFixed(1)} nm\nMinimum safe altitude ${feet(Math.ceil(lowest.ft))} ft\n${along.toFixed(1)} nm along`;
     // Beside the dialog, put the label on the right so the dialog does not cover it.
     const dialog = $("plan"), tip = pathDot.getTooltip();
     const edge = dialog.open ? dialog.offsetLeft + dialog.offsetWidth : 0;
