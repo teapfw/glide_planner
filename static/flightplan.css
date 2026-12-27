@@ -1,0 +1,33 @@
+#plan {
+  position: absolute; z-index: 1100; inset: 10px auto auto 70px; margin: 0; box-sizing: border-box;
+  width: min(380px, calc(100% - 80px)); max-height: calc(100% - 20px); overflow: auto;
+  padding: 14px 16px; border: 0; border-radius: 6px; background: #fff; color: #222;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, .45);
+}
+#plan [hidden] { display: none; }
+#plan header { display: flex; justify-content: space-between; align-items: center; }
+#plan h2 { margin: 0; font-size: 17px; }
+#plan p { margin: 8px 0; }
+#plan small { color: #555; }
+#plan textarea {
+  box-sizing: border-box; width: 100%; resize: vertical;
+  font: 14px/1.5 ui-monospace, Consolas, monospace;
+}
+#plan .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+#plan button {
+  font: inherit; padding: 5px 10px; border: 1px solid #8a94a0; border-radius: 4px;
+  background: #f4f6f8; color: #222; cursor: pointer;
+}
+#plan button.primary { background: #1d5fa8; border-color: #1d5fa8; color: #fff; }
+#plan button:disabled { opacity: .55; cursor: default; }
+#plan table { width: 100%; border-collapse: collapse; font-size: 13px; }
+#plan th, #plan td { padding: 4px 6px 4px 0; text-align: left; vertical-align: top; border-top: 1px solid #ddd; }
+#plan .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#plan-error { color: #a1141b; }
+#plan-warnings { margin: 8px 0; padding: 8px 10px 8px 26px; background: #fff3cd; color: #533f03; }
+
+.plan-button {
+  display: block; height: 30px; padding: 0 10px; border: 0; border-radius: 2px;
+  background: #fff; color: #222; font: 600 13px system-ui, sans-serif; cursor: pointer;
+}
+.wpt-label { padding: 1px 5px; font-weight: 600; }

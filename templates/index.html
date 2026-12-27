@@ -11,11 +11,13 @@
   body { display: flex; flex-direction: column; font: 14px/1.45 system-ui, sans-serif; }
   #notice { padding: 10px 16px; background: #fff3cd; color: #533f03; border-bottom: 1px solid #e6d28a; }
   #notice[hidden] { display: none; }
-  #map { flex: 1; min-height: 0; }
+  #stage { position: relative; flex: 1; min-height: 0; }
+  #map { height: 100%; }
   .panel { padding: 6px 10px; background: #fff; color: #222; border-radius: 4px; box-shadow: 0 1px 5px rgba(0,0,0,.4); }
   .panel label { display: flex; align-items: center; gap: 8px; }
   .coords { font-variant-numeric: tabular-nums; }
 </style>
+<link rel="stylesheet" href="{{ url_for('static', filename='flightplan.css') }}">
 </head>
 <body>
 <div id="notice" role="status" {% if has_key %}hidden{% endif %}>
@@ -26,7 +28,40 @@
   put the key in <code>.env</code> as <code>OPENAIP_API_KEY=…</code>, then restart the app.
   {%- endif -%}
 </div>
-<div id="map"></div>
+<div id="stage">
+  <div id="map"></div>
+  <dialog id="plan" aria-labelledby="plan-title">
+    <header>
+      <h2 id="plan-title">Flight plan</h2>
+      <button type="button" id="plan-close" aria-label="Close flight plan">&times;</button>
+    </header>
+    <form id="plan-form">
+      <p><label for="plan-text">Route or SkyVector link</label></p>
+      <textarea id="plan-text" rows="4" spellcheck="false" autocapitalize="characters"
+                placeholder="N0055A045 EDNY ZUE 4730N00930E LSZH"></textarea>
+      <small>Departure, waypoints, destination. Speed and altitude in front are optional.</small>
+      <div class="row">
+        <button type="submit" class="primary" id="plan-load">Show on map</button>
+        <button type="button" id="plan-open">Import .fpl&hellip;</button>
+        <button type="button" id="plan-clear">Clear</button>
+        <input type="file" id="plan-file" accept=".fpl" hidden>
+      </div>
+    </form>
+    <p id="plan-error" role="alert" hidden></p>
+    <div id="plan-result" hidden>
+      <ul id="plan-warnings"></ul>
+      <table>
+        <thead><tr><th>Waypoint</th><th class="num">True course</th><th class="num">nm</th></tr></thead>
+        <tbody id="plan-legs"></tbody>
+        <tfoot><tr><th colspan="2">Total</th><th class="num" id="plan-total"></th></tr></tfoot>
+      </table>
+      <div class="row">
+        <button type="button" class="primary" id="plan-fpl">Export .fpl</button>
+        <button type="button" id="plan-copy">Copy SkyVector link</button>
+      </div>
+    </div>
+  </dialog>
+</div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
@@ -125,5 +160,6 @@ coords.onAdd = () => {
 };
 coords.addTo(map);
 </script>
+<script src="{{ url_for('static', filename='flightplan.js') }}"></script>
 </body>
 </html>

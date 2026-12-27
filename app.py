@@ -13,17 +13,22 @@ import tempfile
 import threading
 import time
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
-from flask import Flask, Response, jsonify, render_template
+from flask import Flask, Response, jsonify, render_template, request
+
+import flightplan
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
 API_KEY = os.environ.get("OPENAIP_API_KEY", "").strip()
 UPSTREAM = "https://api.tiles.openaip.net/api/data"
+CORE_API = "https://api.core.openaip.net/api"
+LOOKUP_FIELDS = "name,icaoCode,altIdentifier,identifier,type,country,geometry,magneticDeclination"
 CACHE_DIR = ROOT / "tile_cache"
 CACHE_SECONDS = 7 * 24 * 3600
 LAYERS = {"openaip"}  # the API spec also lists "hotspots", but the server rejects it
@@ -36,6 +41,10 @@ EMPTY_PNG = base64.b64decode(
 )
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
+
+http = requests.Session()  # reuses connections, which makes lookups much quicker
+_idents: dict[str, list[flightplan.Point]] = {}  # identifiers already looked up
 
 
 def png(data: bytes, stale: bool = False) -> Response:
@@ -109,6 +118,81 @@ def tile(layer: str, z: int, x: int, y: int):
 
     write_atomic(cached, data)
     return png(data)
+
+
+class LookupFailed(Exception):
+    """OpenAIP could not be asked, which is different from it not knowing a waypoint."""
+
+
+def search_openaip(path: str, ident: str) -> list[dict]:
+    try:
+        response = http.get(
+            f"{CORE_API}/{path}",
+            params={"search": ident, "limit": 1000, "fields": LOOKUP_FIELDS},
+            headers={"x-openaip-api-key": API_KEY},
+            timeout=20,
+        )
+        if response.status_code in (401, 403):
+            raise LookupFailed("OpenAIP rejected the API key. Check it in .env.")
+        if response.status_code == 429:
+            raise LookupFailed("OpenAIP rate limit reached. Wait a moment and try again.")
+        response.raise_for_status()
+        return response.json()["items"]
+    except (requests.RequestException, ValueError, KeyError) as error:
+        raise LookupFailed("Could not look up waypoints: OpenAIP did not respond properly.") from error
+
+
+def lookup(ident: str) -> list[flightplan.Point]:
+    """Every airport, navaid and reporting point with exactly this identifier."""
+    if ident in _idents:
+        return _idents[ident]
+    if not API_KEY:
+        raise LookupFailed(
+            "Looking up waypoint names needs an OpenAIP API key. Coordinates work without one."
+        )
+
+    with ThreadPoolExecutor(3) as pool:
+        airports, navaids, fixes = pool.map(
+            lambda path: search_openaip(path, ident), ("airports", "navaids", "reporting-points")
+        )
+
+    # The search is loose (it also matches names), so keep exact identifiers only.
+    def same(value) -> bool:
+        return "".join((value or "").upper().split()) == ident
+
+    found = [(a, "airport") for a in airports if same(a.get("icaoCode")) or same(a.get("altIdentifier"))]
+    found += [(n, "ndb" if n.get("type") == 2 else "vor") for n in navaids if same(n.get("identifier"))]
+    found += [(r, "fix") for r in fixes if same(r.get("name"))]
+    points = []
+    for item, kind in found:
+        lon, lat = item["geometry"]["coordinates"][:2]
+        points.append(flightplan.Point(
+            ident, lat, lon, kind=kind,
+            name=item.get("name") or "", country=item.get("country") or "",
+            declination=item.get("magneticDeclination") or 0,
+        ))
+    _idents[ident] = points
+    return points
+
+
+def prefetch(idents: list[str]) -> None:
+    """Look several identifiers up at once, a few at a time to respect the rate limit."""
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(lookup, idents))
+
+
+@app.post("/api/flightplan")
+def read_flightplan():
+    body = request.get_json(silent=True)
+    text = body.get("text") if isinstance(body, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return jsonify(error="Enter a flight plan first."), 400
+    try:
+        return jsonify(flightplan.load_plan(text, lookup, prefetch))
+    except flightplan.PlanError as error:
+        return jsonify(error=str(error)), 400
+    except LookupFailed as error:
+        return jsonify(error=str(error)), 502
 
 
 def main() -> None:
