@@ -79,6 +79,8 @@
 
       <h3>3. Safe path</h3>
       <div class="fields">
+        <label for="minimum-ft">Minimum flight plan altitude</label>
+        <span><input type="number" id="minimum-ft" min="0" max="60000" step="any" value="3000" required> ft MSL</span>
         <label for="corridor-nm">Corridor each side of a leg</label>
         <span><input type="number" id="corridor-nm" min="2" max="50" step="any" value="10" required> nm</span>
         <label for="corrections">Course corrections per leg, at most</label>
@@ -86,6 +88,8 @@
         <label for="extra-percent">Extra distance per leg, at most</label>
         <span><input type="number" id="extra-percent" min="0" max="100" step="any" value="10" required> %</span>
       </div>
+      <small>You never cruise below the minimum altitude, so where it already keeps a landing field in reach, the
+        path does not turn towards airports.</small>
       <small>Each leg is planned by itself, so the safe path passes through all your waypoints.
         The dashed blue outline on the map shows the corridor it must stay in.</small>
       <p><label><input type="checkbox" id="show-grid"> Debug: show search points</label></p>
@@ -106,8 +110,7 @@
         <thead><tr><th></th><th class="num safe-key">Safe</th><th class="num nominal-key">Nominal</th></tr></thead>
         <tbody></tbody>
       </table>
-      <p id="peak-key"><small><span class="tape"></span> The 10% of the safe path with the highest local minimum
-        altitude, above <span id="peak-above"></span>.</small></p>
+      <p id="peak-key"><small><span class="tape"></span> <span id="peak-text"></span></small></p>
       <p><small id="glide-limit"></small></p>
       <p class="caution">Assumes still air, level cruise at this altitude for the whole route, and no terrain
         in the way. Check terrain, wind, and the climb and descent yourself.</p>

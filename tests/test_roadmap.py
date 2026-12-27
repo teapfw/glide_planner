@@ -170,6 +170,27 @@ class WholePlan(unittest.TestCase):
         straight, _ = finish(roadmap.plan(self.ROUTE, fields, PLANE, 10, 0, .1))
         self.assertEqual(len(straight), 2)
 
+    def test_no_detour_where_the_minimum_altitude_is_enough(self):
+        # From (0, .5) the nearest field on the route is 30 nm away, which takes 18,228 ft.
+        fields = [field(0, 0), field(0, 1), field(.12, .5)]
+        def fly(floor):
+            return finish(roadmap.plan(self.ROUTE, fields, PLANE, 10, 3, .1, floor))[0]
+        self.assertGreater(len(fly(0)), 2)
+        self.assertEqual(len(fly(20000)), 2)  # straight, without even a harmless turn
+        # In between, it only goes as near as it must: no closer to the field than without a minimum.
+        def nearest(path):
+            samples = glide.sample_route(path)
+            return min(distance_nm(Point("", s[0], s[1]), Point("", .12, .5)) for s in samples)
+        self.assertGreater(nearest(fly(4000)), nearest(fly(0)) + .5)
+
+    def test_edges_below_the_minimum_cost_the_same_per_mile(self):
+        corridor = Corridor(self.ROUTE, 10)
+        chart = AltitudeMap(corridor, [field(0, 0), field(0, 1), field(.12, .5)], PLANE)
+        places = np.array([(0, 0), (.1, .3), (0, .5), (.1, .6), (0, 1)])
+        length, cost = finish(roadmap.build_edges(unit_vectors(places[:, 0], places[:, 1]), corridor, chart, 30000))
+        joined = np.isfinite(length)
+        np.testing.assert_allclose(cost[joined], length[joined] * 30000, rtol=1e-5)
+
     def test_across_the_antimeridian(self):
         path, _ = finish(roadmap.plan(points((10, 179.5), (10, -179.5)), [field(10.1, 180)], PLANE, 8, 2, .1))
         self.assertTrue(all(abs(p.lon) > 179 for p in path))

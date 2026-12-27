@@ -261,6 +261,7 @@ def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft, di
         "width": width,
         "corrections": int(number("corrections", "Maximum course corrections", 0, 10)),
         "extra": number("extra_percent", "Maximum extra distance", 0, 100) / 100,
+        "floor_ft": number("minimum_ft", "Minimum flight plan altitude", 0, glide.MAX_ALTITUDE_FT),
     }
     return points, aircraft, search
 
@@ -300,13 +301,13 @@ def glide_options():
             nominal = safe = None
             grid, notes = [], []
             try:
-                nominal = yield from relay(glide.calculate(points, known, aircraft))
+                nominal = yield from relay(glide.calculate(points, known, aircraft, search["floor_ft"]))
             except glide.GlideError as error:
                 notes.append(f"Nominal path: {error}")
             try:
                 path, nodes = yield from relay(roadmap.plan(points, known, aircraft, **search))
                 grid = nodes.round(6).tolist()
-                safe = yield from relay(glide.calculate(path, known, aircraft))
+                safe = yield from relay(glide.calculate(path, known, aircraft, search["floor_ft"]))
             except glide.GlideError as error:
                 notes.append(f"Safe path: {error}")
             if not nominal and not safe:

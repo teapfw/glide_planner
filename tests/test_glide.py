@@ -129,6 +129,37 @@ class Altitude(unittest.TestCase):
         self.assertEqual(seen[-1][1], seen[-1][2])
 
 
+class MinimumAltitude(unittest.TestCase):
+    ROUTE = [Point("a", 0, 0), Point("b", 0, 1)]
+    FIELDS = [field(0, 0), field(0, 1)]
+    PLANE = Aircraft(10, 2000, False, 0)
+
+    def solve(self, *floor):
+        return finish(glide.calculate(self.ROUTE, self.FIELDS, self.PLANE, *floor))[1]
+
+    def test_low_minimum_changes_nothing_but_the_average(self):
+        free, low = self.solve(), self.solve(5000)
+        self.assertEqual(free["altitude_ft"], low["altitude_ft"])
+        self.assertFalse(low["limit"]["by_floor"])
+        self.assertGreater(low["average_ft"], free["average_ft"])
+
+    def test_high_minimum_sets_the_altitude(self):
+        free, high = self.solve(), self.solve(25000)
+        self.assertEqual(high["altitude_ft"], 25000)
+        self.assertTrue(high["limit"]["by_floor"])
+        self.assertAlmostEqual(high["limit"]["needed_ft"], free["altitude_ft"], delta=1)
+        self.assertAlmostEqual(high["average_ft"], 25000)
+        self.assertEqual(high["peaks"]["spans"], [])
+        self.assertEqual(self.solve(glide.MAX_ALTITUDE_FT)["altitude_ft"], glide.MAX_ALTITUDE_FT)
+
+    def test_only_parts_above_the_minimum_are_marked(self):
+        floor = self.solve()["altitude_ft"] - 1000  # above it for about 3 nm, half of a tenth of the route
+        peaks = self.solve(floor)["peaks"]
+        self.assertAlmostEqual(peaks["above_ft"], floor, delta=1)
+        self.assertLess(sum(b - a for a, b in peaks["spans"]), 6)
+        self.assertGreater(sum(b - a for a, b in peaks["spans"]), 1)
+
+
 class HighestParts(unittest.TestCase):
     def test_by_hand(self):
         # A ramp up and down over 20 nm: the top tenth is the 2 nm around the peak.

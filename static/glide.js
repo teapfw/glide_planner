@@ -13,7 +13,7 @@
   const form = $("aircraft-form"), button = $("glide-run"), bar = $("glide-bar");
   const inputs = {
     glide_ratio: $("glide-ratio"), landing_ft: $("landing-ft"), safety_percent: $("safety-percent"),
-    corridor_nm: $("corridor-nm"), corrections: $("corrections"), extra_percent: $("extra-percent"),
+    minimum_ft: $("minimum-ft"), corridor_nm: $("corridor-nm"), corrections: $("corrections"), extra_percent: $("extra-percent"),
   };
   const unpaved = $("unpaved-ok"), showGrid = $("show-grid");
   const corridorLayer = L.layerGroup().addTo(map);
@@ -256,7 +256,7 @@
   function showComparison({ nominal, safe }) {
     const rows = [
       ["Minimum cruise altitude", (p) => `${feet(p.altitude_ft)} ft`],
-      ["Average lowest safe altitude", (p) => `${feet(p.average_ft)} ft`],
+      ["Average altitude needed", (p) => `${feet(p.average_ft)} ft`],
       ["Distance", (p) => `${p.length_nm.toFixed(1)} nm`],
       ["Added course corrections", (p) => String(p.turns.length)],
     ];
@@ -278,8 +278,15 @@
     drawGrid(data.grid, result.samples[0][1]);
     showComparison(data);
     $("glide-which").textContent = data.safe ? " on the safe path" : " on the nominal path";
-    $("peak-key").hidden = !data.safe;
-    if (data.safe) $("peak-above").textContent = `${feet(data.safe.peaks.above_ft)} ft`;
+    const peaks = data.safe ? data.safe.peaks : { spans: [] };
+    $("peak-key").hidden = !peaks.spans.length;
+    if (peaks.spans.length) {
+      // Less than 10% is marked when the rest is all at the minimum flight plan altitude.
+      const marked = peaks.spans.reduce((sum, [from, to]) => sum + to - from, 0) / data.safe.length_nm;
+      $("peak-text").textContent = marked > 0.099
+        ? `The 10% of the safe path with the highest local minimum altitude, above ${feet(peaks.above_ft)} ft.`
+        : `The only parts of the safe path that need more than your minimum of ${feet(peaks.above_ft)} ft.`;
+    }
     $("glide-notes").replaceChildren(...data.notes.map((text) => {
       const item = document.createElement("li");
       item.textContent = text;
@@ -299,9 +306,10 @@
 
     $("glide-altitude").textContent = `${feet(result.altitude_ft)} ft MSL`;
     const { limit } = result;
-    $("glide-limit").textContent =
-      `Set by the point ${limit.at_nm.toFixed(0)} nm along the path, where ` +
-      `${label(result.airports[limit.airport])} is ${limit.distance_nm.toFixed(1)} nm away. ` +
+    $("glide-limit").textContent = (limit.by_floor
+      ? `Set by your minimum flight plan altitude. Landing fields alone would need ${feet(limit.needed_ft)} ft. `
+      : `Set by the point ${limit.at_nm.toFixed(0)} nm along the path, where ` +
+        `${label(result.airports[limit.airport])} is ${limit.distance_nm.toFixed(1)} nm away. `) +
       `Uses a glide ratio of ${+result.safe_ratio.toFixed(2)}:1 after the safety factor.`;
     $("glide-fields").replaceChildren(...result.spans.map((span) => {
       const airport = result.airports[span.airport];

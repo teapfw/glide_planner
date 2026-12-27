@@ -118,8 +118,11 @@ def highest_parts(along, altitude, share: float = PEAK_SHARE) -> dict:
     return {"above_ft": float(high), "spans": spans}
 
 
-def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft):
-    """Generator that returns the result, yielding (stage, done, total) as it goes."""
+def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, floor_ft: float = -math.inf):
+    """Generator that returns the result, yielding (stage, done, total) as it goes.
+
+    `floor_ft` is the minimum flight plan altitude: no altitude in the result is below it.
+    """
     samples = sample_route(points)
     fields = usable_fields(airports, aircraft)
     elevations = np.array([a["elev_ft"] for a in fields], float)
@@ -168,8 +171,8 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft):
             f"The first is {samples[gap[0]][2]:.0f} nm along the route."
         )
 
-    # Binary search to the foot: `low` never works, `high` always does.
-    low, high = math.floor(elevations[0]) - 1, MAX_ALTITUDE_FT
+    # Binary search to the foot: `low` never works or is not allowed, `high` always does.
+    low, high = math.ceil(max(elevations[0], floor_ft)) - 1, MAX_ALTITUDE_FT
     steps, expected = 0, math.ceil(math.log2(high - low))
     while high - low > 1:
         middle = (low + high) // 2
@@ -182,7 +185,9 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft):
         yield "search", steps, max(steps, expected)
 
     # The stretch that sets the altitude is the one whose cheapest option costs the most.
-    limit = int(np.argmax(np.minimum.reduceat(needed, starts)))
+    cheapest = np.minimum.reduceat(needed, starts)
+    limit = int(np.argmax(cheapest))
+    local = np.maximum(local, floor_ft)
     used, assigned = {}, []
     for option in chosen:
         assigned.append(used.setdefault(int(field[option]), len(used)))
@@ -205,12 +210,14 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft):
         "samples": samples,
         "turns": [(p.lat, p.lon) for p in points if p.kind == "turn"],
         "length_nm": samples[-1][2],
-        # Mean over distance of the lowest safe altitude at each point.
+        # Mean over distance of the lowest allowed altitude at each point.
         "average_ft": float(np.trapezoid(local, [s[2] for s in samples]) / samples[-1][2]),
         "peaks": highest_parts([s[2] for s in samples], local),
         "assigned": assigned,  # index into airports for each stretch between two samples
         "airports": landing,
         "spans": spans,
         "limit": {"airport": assigned[limit], "at_nm": samples[limit][2],
-                  "distance_nm": float(distance[chosen[limit]])},
+                  "distance_nm": float(distance[chosen[limit]]),
+                  # What the landing fields alone ask for, and whether the minimum decides instead.
+                  "needed_ft": float(cheapest[limit]), "by_floor": bool(cheapest[limit] <= floor_ft)},
     }

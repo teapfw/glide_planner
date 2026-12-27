@@ -10,7 +10,9 @@ Each leg between two waypoints is planned by itself, so the path passes every wa
    cruise altitude integrated over distance. The state counts the course corrections used.
 
 "Local minimum altitude" is the lowest altitude at one point from which a suitable field can
-be reached: the least of (field elevation + distance / glide ratio) over all fields.
+be reached: the least of (field elevation + distance / glide ratio) over all fields. It counts
+as no lower than the minimum flight plan altitude. Below that altitude every place costs the
+same, so nothing is gained by flying closer to a field.
 """
 
 import heapq
@@ -29,6 +31,7 @@ RASTER_NM = 0.5  # resolution of the altitude map that edges are integrated over
 EDGE_STEP_NM = 1.0
 OUTSIDE_NM = 0.75  # slack at the corridor's edge, just over the diagonal of a raster cell
 DIRECTION_NM = 50.0  # stretch of the leg that defines "forwards"
+TURN_COST = 10.0  # ft x nm for each edge: far too little to matter, but it avoids pointless turns
 MAX_NODES = 6500
 MAX_WORK = 1.0e9  # rough number of altitude look-ups, up to about a minute
 
@@ -232,11 +235,11 @@ def local_altitudes(at: np.ndarray, corridor: Corridor, fields: list[dict], airc
     ])
 
 
-def build_edges(vectors: np.ndarray, corridor: Corridor, chart: AltitudeMap):
+def build_edges(vectors: np.ndarray, corridor: Corridor, chart: AltitudeMap, floor_ft: float = -math.inf):
     """Generator that returns (length, cost) matrices, infinite where there is no edge.
 
     Cost is the integral of local minimum altitude along the edge, in ft x nm: altitudes are
-    read at steps of at most 1 nm and taken to vary linearly in between.
+    read at steps of at most 1 nm, raised to `floor_ft`, and taken to vary linearly in between.
     """
     count = len(vectors)
     length = np.full((count, count), np.inf, np.float32)
@@ -261,6 +264,7 @@ def build_edges(vectors: np.ndarray, corridor: Corridor, chart: AltitudeMap):
         with np.errstate(invalid="ignore"):  # infinity times zero, on the corridor's edge
             read = chart.sample(flat[i, 0] + step * np.repeat(dx, parts + 1),
                                 flat[i, 1] + step * np.repeat(dy, parts + 1))
+            read = np.maximum(read, np.float32(floor_ft))
             ends = (read[first] + read[first + parts]) / 2
             total = nm * (np.add.reduceat(read, first, dtype=float) - ends) / parts
         inside = np.isfinite(total)
@@ -373,7 +377,7 @@ def focal_search(length: np.ndarray, cost: np.ndarray, corrections: int, extra: 
 
 
 def plan_leg(start: Point, end: Point, fields: list[dict], aircraft: Aircraft,
-             width: float, corrections: int, extra: float):
+             width: float, corrections: int, extra: float, floor_ft: float):
     """Generator that returns ([(lat, lon) of each course correction], grid nodes)."""
     corridor = Corridor([start, end], width)
     expected = (corridor.length * 2 * width + math.pi * width ** 2) / GRID_NM ** 2  # with rounded ends
@@ -383,18 +387,19 @@ def plan_leg(start: Point, end: Point, fields: list[dict], aircraft: Aircraft,
     nodes = grid_nodes(corridor)
     chart = AltitudeMap(corridor, fields, aircraft)
     places = np.concatenate([[(start.lat, start.lon)], nodes, [(end.lat, end.lon)]])
-    length, cost = yield from build_edges(unit_vectors(places[:, 0], places[:, 1]), corridor, chart)
-    path = focal_search(length, cost, corrections, extra)
+    length, cost = yield from build_edges(unit_vectors(places[:, 0], places[:, 1]), corridor, chart, floor_ft)
+    path = focal_search(length, cost + np.float32(TURN_COST), corrections, extra)
     if path is None:  # not expected, since the straight leg is always one of the edges
         raise NoSafePath(f"No path was found from {start.ident} to {end.ident}.")
     return [tuple(map(float, places[n])) for n in path[1:-1]], nodes
 
 
 def plan(points: list[Point], airports: list[dict], aircraft: Aircraft,
-         width: float, corrections: int, extra: float):
+         width: float, corrections: int, extra: float, floor_ft: float = -math.inf):
     """Generator that returns (points of the safe path, grid nodes), yielding progress.
 
     Every point of the nominal route is kept. `corrections` and `extra` apply to each leg.
+    `floor_ft` is the minimum flight plan altitude.
     Points added in between have the kind "turn".
     """
     fields = usable_fields(airports, aircraft)
@@ -403,7 +408,7 @@ def plan(points: list[Point], airports: list[dict], aircraft: Aircraft,
     for i, (start, end) in enumerate(legs):
         yield "legs", i * 100, len(legs) * 100
         if distance_nm(start, end) >= GRID_NM:  # shorter legs have nothing to gain
-            work = plan_leg(start, end, fields, aircraft, width, corrections, extra)
+            work = plan_leg(start, end, fields, aircraft, width, corrections, extra, floor_ft)
             while True:
                 try:
                     _, done, total = next(work)
