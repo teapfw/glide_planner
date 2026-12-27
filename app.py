@@ -22,6 +22,7 @@ from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, render_template, request
 
 import airports
+import airspace
 import flightplan
 import glide
 import roadmap
@@ -35,6 +36,7 @@ CORE_API = "https://api.core.openaip.net/api"
 LOOKUP_FIELDS = "name,icaoCode,altIdentifier,identifier,type,country,geometry,magneticDeclination"
 CACHE_DIR = ROOT / "tile_cache"
 AIRPORT_CACHE = ROOT / "airport_cache.json"
+AIRSPACE_CACHE = ROOT / "airspace_cache.json"
 CACHE_SECONDS = 7 * 24 * 3600
 LAYERS = {"openaip"}  # the API spec also lists "hotspots", but the server rejects it
 MIN_ZOOM, MAX_ZOOM = 2, 17
@@ -201,14 +203,22 @@ def read_flightplan():
 
 
 def fetch_airport_page(number: int) -> dict:
-    """One page of OpenAIP's whole airport list, retrying brief failures."""
+    return fetch_page("airports", number, fields=airports.FIELDS)
+
+
+def fetch_class_b_page(number: int) -> dict:
+    return fetch_page("airspaces", number, fields=airspace.FIELDS, icaoClass=airspace.CLASS_B)
+
+
+def fetch_page(path: str, number: int, **params) -> dict:
+    """One page of a whole OpenAIP list, retrying brief failures."""
     if not API_KEY:
         raise LookupFailed("Finding landing fields needs an OpenAIP API key in .env.")
     for attempt in range(3):
         try:
             response = http.get(
-                f"{CORE_API}/airports",
-                params={"limit": 1000, "page": number, "sortBy": "_id", "fields": airports.FIELDS},
+                f"{CORE_API}/{path}",
+                params={"limit": 1000, "page": number, "sortBy": "_id", **params},
                 headers={"x-openaip-api-key": API_KEY},
                 timeout=60,
             )
@@ -219,7 +229,7 @@ def fetch_airport_page(number: int) -> dict:
         except (requests.RequestException, ValueError):
             if attempt < 2:
                 time.sleep(3 * (attempt + 1))
-    raise LookupFailed("Could not download the airport list from OpenAIP. Try again in a moment.")
+    raise LookupFailed("Could not download the list of airports or airspace from OpenAIP. Try again in a moment.")
 
 
 def read_number(body: dict, name: str, label: str, low: float, high: float) -> float:
@@ -244,7 +254,7 @@ def read_route(body) -> tuple[list[flightplan.Point], float]:
     return points, read_number(body, "corridor_nm", "Corridor width", 2, 50)
 
 
-def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft, dict]:
+def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft, dict, bool]:
     """Check a glide request. Raises GlideError with a message for the user."""
     points, width = read_route(body)
 
@@ -263,7 +273,7 @@ def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft, di
         "extra": number("extra_percent", "Maximum extra distance", 0, 100) / 100,
         "floor_ft": number("minimum_ft", "Minimum flight plan altitude", 0, glide.MAX_ALTITUDE_FT),
     }
-    return points, aircraft, search
+    return points, aircraft, search, body.get("avoid_class_b") is True
 
 
 @app.post("/api/corridor")
@@ -279,7 +289,7 @@ def corridor_shape():
 def glide_options():
     """Stream one JSON object per line: progress, then either a result or an error."""
     try:
-        points, aircraft, search = read_glide_request(request.get_json(silent=True))
+        points, aircraft, search, avoid_class_b = read_glide_request(request.get_json(silent=True))
     except glide.GlideError as error:
         return jsonify(error=str(error)), 400
 
@@ -297,6 +307,12 @@ def glide_options():
             known = yield from relay(
                 airports.load(AIRPORT_CACHE, CACHE_SECONDS, fetch_airport_page, write_atomic), "airports"
             )
+            zones = []
+            if avoid_class_b:
+                zones = yield from relay(
+                    airports.load(AIRSPACE_CACHE, CACHE_SECONDS, fetch_class_b_page, write_atomic,
+                                  airspace.reduce_airspace, "airspace"), "airspace"
+                )
             # Either path can fail alone, for example when only the nominal one has a gap.
             nominal = safe = None
             grid, notes = [], []
@@ -305,7 +321,7 @@ def glide_options():
             except glide.GlideError as error:
                 notes.append(f"Nominal path: {error}")
             try:
-                path, nodes = yield from relay(roadmap.plan(points, known, aircraft, **search))
+                path, nodes = yield from relay(roadmap.plan(points, known, aircraft, **search, avoid=zones))
                 grid = nodes.round(6).tolist()
                 safe = yield from relay(glide.calculate(path, known, aircraft, search["floor_ft"]))
             except glide.GlideError as error:

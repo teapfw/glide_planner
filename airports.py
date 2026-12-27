@@ -58,22 +58,23 @@ def reduce_airport(item: dict) -> dict | None:
     }
 
 
-def _read(path: Path) -> list[dict] | None:
+def _read(path: Path, key: str) -> list[dict] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data["airports"] if data["version"] == CACHE_VERSION else None
+        return data[key] if data["version"] == CACHE_VERSION else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def load(path: Path, max_age: float, fetch_page, write):
-    """Generator that returns the airport list, yielding (pages done, pages) if it must download.
+def load(path: Path, max_age: float, fetch_page, write, reduce=reduce_airport, key: str = "airports"):
+    """Generator that returns the airport list (or another list), yielding (pages done, pages) if it must download.
 
-    fetch_page(n) returns one page of OpenAIP's airport list; write(path, bytes) saves a file.
+    fetch_page(n) returns one page of OpenAIP's list; write(path, bytes) saves a file; reduce(item)
+    keeps what is needed of an item, or returns None to drop it.
     An out-of-date copy is used if a new one cannot be fetched.
     """
     with _lock:
-        saved = _read(path)
+        saved = _read(path, key)
         if saved and time.time() - path.stat().st_mtime < max_age:
             return saved
         try:
@@ -94,6 +95,6 @@ def load(path: Path, max_age: float, fetch_page, write):
                 return saved
             raise
         unique = {item["_id"]: item for item in items}
-        found = [a for a in map(reduce_airport, unique.values()) if a]
-        write(path, json.dumps({"version": CACHE_VERSION, "airports": found}).encode())
+        found = [a for a in map(reduce, unique.values()) if a]
+        write(path, json.dumps({"version": CACHE_VERSION, key: found}).encode())
         return found

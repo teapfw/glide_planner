@@ -9,6 +9,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import airspace
 import glide
 import roadmap
 from flightplan import EARTH_NM, Point, distance_nm, project, true_course
@@ -224,6 +225,110 @@ class WholePlan(unittest.TestCase):
             finish(roadmap.plan(points((0, 0), (0, 30)), [field(0, 0)], PLANE, 10, 3, .1))
         with self.assertRaises(GlideError):
             finish(roadmap.plan(self.ROUTE, [], PLANE, 10, 3, .1))
+
+
+def zone(floor, ceiling, *corners):
+    """A class B zone from (lat, lon) corners."""
+    return {"name": "", "floor_ft": floor, "ceiling_ft": ceiling, "rings": [[(lon, lat) for lat, lon in corners]]}
+
+
+def box(floor, ceiling, south, west, north, east):
+    return zone(floor, ceiling, (south, west), (north, west), (north, east), (south, east))
+
+
+class AvoidClassB(unittest.TestCase):
+    ROUTE = points((0, 0), (0, 1))
+    FIELDS = [field(0, 0), field(0, 1), field(.12, .5)]  # the last one pulls the path north
+
+    def fly(self, *zones, route=ROUTE, extra=.1):
+        return finish(roadmap.plan(route, self.FIELDS, PLANE, 10, 3, extra, 0, list(zones)))[0]
+
+    def in_zone(self, path, z):
+        """nm of the path where the minimum glide altitude is inside the zone, looked at closely."""
+        total = 0
+        for a, b in zip(path, path[1:]):
+            nm, course = distance_nm(a, b), true_course(a, b)
+            for s in np.arange(.025, nm, .05):
+                here = Point("", *project(a.lat, a.lon, course, s))
+                low = min(f["elev_ft"] + distance_nm(here, Point("", f["lat"], f["lon"])) * FT_PER_NM / 10
+                          for f in self.FIELDS)
+                if z["floor_ft"] <= low <= z["ceiling_ft"] and airspace.inside(z, np.array([here.lat]), np.array([here.lon]))[0]:
+                    total += .05
+        return total
+
+    def test_goes_around(self):
+        free = self.fly()
+        wall = box(0, 60000, .04, .35, .3, .65)  # north of the route, which itself stays clear of it
+        self.assertGreater(self.in_zone(free, wall), 5)
+        self.assertLess(self.in_zone(self.fly(wall), wall), .01)
+
+    def test_below_and_above_are_fine(self):
+        free = self.fly()
+        for floor, ceiling in ((20000, 60000), (-10000, -1)):
+            self.assertEqual(self.fly(box(floor, ceiling, .04, .35, .3, .65)), free)
+
+    def test_only_the_altitude_on_the_way_counts(self):
+        # Next to the northern field the path is low, so a zone from 8,000 ft only blocks further out.
+        z = box(8000, 60000, .02, .1, .3, .9)
+        path = self.fly(z)
+        self.assertLess(self.in_zone(path, z), .01)
+        self.assertGreater(max(p.lat for p in path), .05)
+
+    def test_near_the_routes_own_class_b_is_exempt(self):
+        everywhere = box(-10000, 60000, -1, -1, 1, 2)
+        path = self.fly(everywhere)
+        self.assertGreater(len(path), 2)  # still free to move within 2 nm
+        self.assertLess(max(abs(s[0]) * 60 for s in glide.sample_route(path)), 2.1)
+        # Leaving a class B departure: exempt near the route, avoided elsewhere.
+        around = box(-10000, 60000, -.3, -.3, .3, .3)
+        path = self.fly(around)
+        for lat, lon, _ in glide.sample_route(path):
+            if lon < .29:
+                self.assertLess(abs(lat) * 60, 2.1)
+        self.assertGreater(max(p.lat for p in path), .05)
+
+    def test_the_leg_itself_is_always_possible(self):
+        # Class B on both sides, close to a route that never enters it.
+        both = box(0, 60000, .003, -1, 1, 2), box(0, 60000, -1, -1, -.003, 2)
+        self.assertEqual(len(self.fly(*both)), 2)
+
+
+    def test_random_zones_are_not_entered(self):
+        rng = np.random.default_rng(3)
+        bent = 0
+        for _ in range(25):
+            lat, lon = rng.uniform(.05, .12), rng.uniform(.15, .85)
+            angles = np.sort(rng.uniform(0, 2 * np.pi, 7))
+            size = rng.uniform(.01, .045, 7)  # stays clear of the route
+            z = zone(rng.uniform(0, 9000), 60000, *zip(lat + size * np.sin(angles), lon + size * np.cos(angles)))
+            path = self.fly(z)
+            self.assertLess(self.in_zone(path, z), .11)  # grazing by about 100 m can happen
+            bent += len(path) > 2
+        self.assertGreater(bent, 15)
+
+
+class AirspaceData(unittest.TestCase):
+    def test_reduce(self):
+        ring = [[lon, 10 + .3 * np.sin(np.radians(a))] for a in range(0, 361) for lon in [20 + .3 * np.cos(np.radians(a))]]
+        item = {"icaoClass": 1, "name": "B", "geometry": {"type": "Polygon", "coordinates": [ring]},
+                "lowerLimit": {"value": 0, "unit": 1, "referenceDatum": 0},
+                "upperLimit": {"value": 125, "unit": 6, "referenceDatum": 2}}
+        reduced = airspace.reduce_airspace(item)
+        self.assertLess(reduced["floor_ft"], -5000)
+        self.assertEqual(reduced["ceiling_ft"], 12500)
+        self.assertLess(len(reduced["rings"][0]), 150)
+        rng = np.random.default_rng(1)
+        lat, lon = rng.uniform(9.6, 10.4, 2000), rng.uniform(19.6, 20.4, 2000)
+        off = np.hypot(lat - 10, lon - 20) - .3
+        clear = np.abs(off) > .0005
+        np.testing.assert_array_equal(airspace.inside(reduced, lat, lon)[clear], (off < 0)[clear])
+        self.assertIsNone(airspace.reduce_airspace(item | {"icaoClass": 2}))
+        self.assertAlmostEqual(airspace.limit_ft({"value": 1000, "unit": 0, "referenceDatum": 1}, True), 3280.84, 1)
+
+    def test_across_the_antimeridian(self):
+        z = zone(0, 1, (-1, 179), (1, 179), (1, -179), (-1, -179))
+        found = airspace.inside(z, np.zeros(4), np.array([178.5, 179.5, -179.5, -178.5]))
+        self.assertEqual(found.tolist(), [False, True, True, False])
 
 
 if __name__ == "__main__":

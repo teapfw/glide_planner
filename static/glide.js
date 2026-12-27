@@ -20,7 +20,7 @@
     glide_ratio: $("glide-ratio"), landing_ft: $("landing-ft"), safety_percent: $("safety-percent"),
     minimum_ft: $("minimum-ft"), corridor_nm: $("corridor-nm"), corrections: $("corrections"), extra_percent: $("extra-percent"),
   };
-  const unpaved = $("unpaved-ok"), showGrid = $("show-grid");
+  const unpaved = $("unpaved-ok"), avoidB = $("avoid-b"), showGrid = $("show-grid");
   const corridorLayer = L.layerGroup().addTo(map);
   const pathLayer = L.layerGroup().addTo(map);
   const tapeLayer = L.layerGroup().addTo(map);
@@ -431,6 +431,7 @@
     airports: (done, total) => total > 1
       ? `Downloading the airport list, ${done} of ${total}. This is only needed once a week.`
       : "Downloading the airport list…",
+    airspace: () => "Downloading class B airspace. This is only needed once a week.",
     route: (done, total) => `Checking landing fields, ${done} of ${total} stretches`,
     search: (done, total) => `Finding the lowest altitude, step ${done} of ${total}`,
     legs: (done, total) => `Planning a safe path, leg ${Math.floor(done / 100) + 1} of ${total / 100}`,
@@ -487,6 +488,7 @@
         body: JSON.stringify({
           points: plan.waypoints.map((w) => [w.lat, w.lon]),
           unpaved_ok: unpaved.checked,
+          avoid_class_b: avoidB.checked,
           ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.valueAsNumber])),
         }),
       });
@@ -526,6 +528,7 @@
     try {
       localStorage.setItem(AIRCRAFT_KEY, JSON.stringify({
         unpaved_ok: unpaved.checked,
+        avoid_class_b: avoidB.checked,
         ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value])),
       }));
     } catch { /* storage may be blocked */ }
@@ -555,6 +558,7 @@
     if (saved) {
       for (const [key, input] of Object.entries(inputs)) if (saved[key] !== undefined) input.value = saved[key];
       unpaved.checked = saved.unpaved_ok === true;
+      avoidB.checked = saved.avoid_class_b === true;
     }
   } catch { /* ignore a corrupt or unavailable store */ }
   setRunning(null);

@@ -13,6 +13,10 @@ Each leg between two waypoints is planned by itself, so the path passes every wa
 be reached: the least of (field elevation + distance / glide ratio) over all fields. It counts
 as no lower than the minimum flight plan altitude. Below that altitude every place costs the
 same, so nothing is gained by flying closer to a field.
+
+Class B airspace can be avoided. An edge then may not pass a place where that altitude lies
+inside class B; passing below or above it is fine. Places near a part of the nominal route
+that is itself inside class B, seen from above, are exempt.
 """
 
 import heapq
@@ -23,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+import airspace
 from flightplan import EARTH_NM, Point, distance_nm
 from glide import FT_PER_NM, Aircraft, GlideError, sample_route, unit_vectors, usable_fields
 
@@ -31,6 +36,7 @@ RASTER_NM = 0.5  # resolution of the altitude map that edges are integrated over
 EDGE_STEP_NM = 1.0
 OUTSIDE_NM = 0.75  # slack at the corridor's edge, just over the diagonal of a raster cell
 DIRECTION_NM = 50.0  # stretch of the leg that defines "forwards"
+EXEMPT_NM = 2.0  # how near the nominal route's own class B parts others are not avoided
 TURN_COST = 10.0  # ft x nm for each edge: far too little to matter, but it avoids pointless turns
 MAX_NODES = 6500
 MAX_WORK = 1.0e9  # rough number of altitude look-ups, up to about a minute
@@ -157,6 +163,43 @@ def grid_nodes(corridor: Corridor) -> np.ndarray:
     return nodes[distance <= corridor.width]
 
 
+class ClassB:
+    """The class B zones to avoid, and the parts of the nominal route that are inside them."""
+
+    def __init__(self, zones: list[dict], points: list[Point]):
+        self.zones = zones
+        route = []
+        for start, ahead, _, angle, _ in Corridor(points, 0).legs:
+            t = np.linspace(0, angle, math.ceil(angle * EARTH_NM / 0.25) + 1)[:, None]
+            route.append(np.cos(t) * start + np.sin(t) * ahead)
+        route = np.concatenate(route)
+        lat, lon = lat_lon(route)
+        within = np.zeros(len(route), bool)
+        for zone in zones:
+            within |= airspace.inside(zone, lat, lon)
+        self.exempt = route[within]
+
+    def contains(self, vectors: np.ndarray, altitude: np.ndarray) -> np.ndarray:
+        """Whether each place, at its altitude, is in class B."""
+        lat, lon = lat_lon(vectors)
+        found = np.zeros(len(vectors), bool)
+        for zone in self.zones:
+            at_level = np.flatnonzero((altitude >= zone["floor_ft"]) & (altitude <= zone["ceiling_ft"]) & ~found)
+            found[at_level] = airspace.inside(zone, lat[at_level], lon[at_level])
+        return found
+
+    def is_exempt(self, vectors: np.ndarray) -> np.ndarray:
+        """Whether each place is near a part of the nominal route that is inside class B."""
+        near = math.cos(EXEMPT_NM / EARTH_NM)
+        return np.concatenate([(part @ self.exempt.T).max(axis=1, initial=-1) >= near
+                               for part in np.array_split(vectors, len(vectors) // 2000 + 1)])
+
+
+def lat_lon(vectors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    return (np.degrees(np.arcsin(np.clip(vectors[:, 2], -1, 1))),
+            np.degrees(np.arctan2(vectors[:, 1], vectors[:, 0])))
+
+
 class AltitudeMap:
     """Local minimum altitude and distance from the route, on a flat raster.
 
@@ -164,7 +207,8 @@ class AltitudeMap:
     points along an edge can be found by plain linear interpolation.
     """
 
-    def __init__(self, corridor: Corridor, fields: list[dict], aircraft: Aircraft):
+    def __init__(self, corridor: Corridor, fields: list[dict], aircraft: Aircraft,
+                 floor_ft: float = -math.inf, class_b: ClassB | None = None):
         route = corridor.vectors
         centre = route.mean(axis=0)
         centre /= np.linalg.norm(centre)
@@ -190,6 +234,19 @@ class AltitudeMap:
         # Infinite outside the corridor, so any edge that strays out gets an infinite cost.
         self.altitude = np.full(len(cells), np.inf, np.float32)
         self.altitude[inside] = local_altitudes(cells[inside], corridor, fields, aircraft)
+        # Class B is closed in the same way. The leg itself may always be flown, so keep both maps.
+        self.unrestricted = self.altitude
+        if class_b:
+            found = np.zeros(self.shape, bool)
+            found.flat[inside] = class_b.contains(cells[inside], np.maximum(self.altitude[inside], floor_ft))
+            # One cell wider all round, so that an edge cannot clip a corner between two readings.
+            # The raster has a margin, so nothing wraps round to the other side.
+            wide = np.logical_or.reduce([np.roll(found, (dx, dy), (0, 1)) for dx in (-1, 0, 1) for dy in (-1, 0, 1)])
+            blocked = np.flatnonzero(wide)
+            blocked = blocked[~class_b.is_exempt(cells[blocked])]
+            if len(blocked):
+                self.altitude = self.altitude.copy()
+                self.altitude[blocked] = np.inf
 
     def flatten(self, vectors: np.ndarray) -> np.ndarray:
         return (vectors @ self.basis.T) / (vectors @ self.centre)[:, None] * EARTH_NM
@@ -246,6 +303,8 @@ def build_edges(vectors: np.ndarray, corridor: Corridor, chart: AltitudeMap, flo
     cost = np.full((count, count), np.inf, np.float32)
     flat = chart.flatten(vectors)
     forwards = corridor.directions()
+    # Look twice as often if there is class B to miss, so that no corner is cut.
+    spacing = EDGE_STEP_NM if chart.altitude is chart.unrestricted else EDGE_STEP_NM / 2
 
     def edges_from(i: int) -> None:
         middle = chart.nearest_cell((flat[i] + flat) / 2)
@@ -257,7 +316,7 @@ def build_edges(vectors: np.ndarray, corridor: Corridor, chart: AltitudeMap, flo
         if not len(to):
             return
         nm = 2 * EARTH_NM * np.arcsin(np.linalg.norm(vectors[to] - vectors[i], axis=1) / 2)
-        parts = np.maximum(1, np.ceil(nm / EDGE_STEP_NM - 1e-6)).astype(int)
+        parts = np.maximum(1, np.ceil(nm / spacing - 1e-6)).astype(int)
         first = np.concatenate([[0], np.cumsum(parts + 1)[:-1]])
         step = np.arange(first[-1] + parts[-1] + 1) - np.repeat(first, parts + 1)
         dx, dy = ((flat[to] - flat[i]) / parts[:, None]).T
@@ -278,6 +337,14 @@ def build_edges(vectors: np.ndarray, corridor: Corridor, chart: AltitudeMap, flo
             stop = min(last, start + 24)
             list(pool.map(edges_from, range(start, stop)))
             yield "edges", stop, last
+    if chart.altitude is not chart.unrestricted:
+        # The leg itself is always open: its class B parts are exempt by definition.
+        chart.altitude = chart.unrestricted
+        length[0], cost[0], blocked = np.inf, np.inf, (length[0].copy(), cost[0].copy())
+        edges_from(0)
+        direct = length[0, last], cost[0, last]
+        length[0], cost[0] = blocked
+        length[0, last], cost[0, last] = direct
     return length, cost
 
 
@@ -377,15 +444,15 @@ def focal_search(length: np.ndarray, cost: np.ndarray, corrections: int, extra: 
 
 
 def plan_leg(start: Point, end: Point, fields: list[dict], aircraft: Aircraft,
-             width: float, corrections: int, extra: float, floor_ft: float):
+             width: float, corrections: int, extra: float, floor_ft: float, class_b: ClassB | None):
     """Generator that returns ([(lat, lon) of each course correction], grid nodes)."""
     corridor = Corridor([start, end], width)
     expected = (corridor.length * 2 * width + math.pi * width ** 2) / GRID_NM ** 2  # with rounded ends
-    if expected > MAX_NODES or expected ** 2 * corridor.length / 6 > MAX_WORK:
+    if expected > MAX_NODES or expected ** 2 * corridor.length / 6 * (2 if class_b else 1) > MAX_WORK:
         raise NoSafePath(f"The leg from {start.ident} to {end.ident} is too long to search with a corridor "
                          "this wide. Make the corridor narrower, or add a waypoint to split the leg.")
     nodes = grid_nodes(corridor)
-    chart = AltitudeMap(corridor, fields, aircraft)
+    chart = AltitudeMap(corridor, fields, aircraft, floor_ft, class_b)
     places = np.concatenate([[(start.lat, start.lon)], nodes, [(end.lat, end.lon)]])
     length, cost = yield from build_edges(unit_vectors(places[:, 0], places[:, 1]), corridor, chart, floor_ft)
     path = focal_search(length, cost + np.float32(TURN_COST), corrections, extra)
@@ -395,20 +462,21 @@ def plan_leg(start: Point, end: Point, fields: list[dict], aircraft: Aircraft,
 
 
 def plan(points: list[Point], airports: list[dict], aircraft: Aircraft,
-         width: float, corrections: int, extra: float, floor_ft: float = -math.inf):
+         width: float, corrections: int, extra: float, floor_ft: float = -math.inf, avoid: list[dict] = ()):
     """Generator that returns (points of the safe path, grid nodes), yielding progress.
 
     Every point of the nominal route is kept. `corrections` and `extra` apply to each leg.
-    `floor_ft` is the minimum flight plan altitude.
+    `floor_ft` is the minimum flight plan altitude, and `avoid` has the class B zones to keep out of.
     Points added in between have the kind "turn".
     """
     fields = usable_fields(airports, aircraft)
+    class_b = ClassB(avoid, points) if avoid else None
     legs = list(zip(points, points[1:]))
     route, grids = [points[0]], [np.empty((0, 2))]
     for i, (start, end) in enumerate(legs):
         yield "legs", i * 100, len(legs) * 100
         if distance_nm(start, end) >= GRID_NM:  # shorter legs have nothing to gain
-            work = plan_leg(start, end, fields, aircraft, width, corrections, extra, floor_ft)
+            work = plan_leg(start, end, fields, aircraft, width, corrections, extra, floor_ft, class_b)
             while True:
                 try:
                     _, done, total = next(work)

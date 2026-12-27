@@ -2,4 +2,5 @@
 .env
 tile_cache/
 airport_cache.json
+airspace_cache.json
 __pycache__/
