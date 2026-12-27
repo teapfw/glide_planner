@@ -94,9 +94,7 @@ function aviationLayer(name) {
 const overlays = {};
 if (HAS_KEY) {
   const charts = aviationLayer("openaip").addTo(map);
-  const hotspots = aviationLayer("hotspots");
   overlays["OpenAIP charts"] = charts;
-  overlays["Thermal hotspots"] = hotspots;
 
   const opacity = L.control({ position: "topright" });
   opacity.onAdd = () => {
@@ -105,7 +103,6 @@ if (HAS_KEY) {
     L.DomEvent.disableClickPropagation(el);
     el.querySelector("input").addEventListener("input", (e) => {
       charts.setOpacity(+e.target.value);
-      hotspots.setOpacity(+e.target.value);
     });
     return el;
   };

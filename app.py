@@ -26,7 +26,7 @@ API_KEY = os.environ.get("OPENAIP_API_KEY", "").strip()
 UPSTREAM = "https://api.tiles.openaip.net/api/data"
 CACHE_DIR = ROOT / "tile_cache"
 CACHE_SECONDS = 7 * 24 * 3600
-LAYERS = {"openaip", "hotspots"}
+LAYERS = {"openaip"}  # the API spec also lists "hotspots", but the server rejects it
 MIN_ZOOM, MAX_ZOOM = 2, 17
 
 # 1x1 transparent PNG, served where OpenAIP has nothing to draw (HTTP 204).
