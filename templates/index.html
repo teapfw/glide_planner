@@ -32,12 +32,13 @@
   <div id="map"></div>
   <dialog id="plan" aria-labelledby="plan-title">
     <header>
-      <h2 id="plan-title">Flight plan</h2>
-      <button type="button" id="plan-close" aria-label="Close flight plan">&times;</button>
+      <h2 id="plan-title">Glide planner</h2>
+      <button type="button" id="plan-close" aria-label="Close glide planner">&times;</button>
     </header>
+    <h3>1. Flight plan</h3>
     <form id="plan-form">
       <p><label for="plan-text">Route or SkyVector link</label></p>
-      <textarea id="plan-text" rows="4" spellcheck="false" autocapitalize="characters"
+      <textarea id="plan-text" rows="2" spellcheck="false" autocapitalize="characters"
                 placeholder="N0055A045 EDNY ZUE 4730N00930E LSZH"></textarea>
       <small>Departure, waypoints, destination. Speed and altitude in front are optional.</small>
       <div class="row">
@@ -47,18 +48,54 @@
         <input type="file" id="plan-file" accept=".fpl" hidden>
       </div>
     </form>
-    <p id="plan-error" role="alert" hidden></p>
+    <p id="plan-error" class="error" role="alert" hidden></p>
     <div id="plan-result" hidden>
       <ul id="plan-warnings"></ul>
-      <table>
-        <thead><tr><th>Waypoint</th><th class="num">True course</th><th class="num">nm</th></tr></thead>
-        <tbody id="plan-legs"></tbody>
-        <tfoot><tr><th colspan="2">Total</th><th class="num" id="plan-total"></th></tr></tfoot>
-      </table>
+      <details>
+        <summary id="plan-summary"></summary>
+        <table>
+          <thead><tr><th>Waypoint</th><th class="num">True course</th><th class="num">nm</th></tr></thead>
+          <tbody id="plan-legs"></tbody>
+        </table>
+      </details>
       <div class="row">
-        <button type="button" class="primary" id="plan-fpl">Export .fpl</button>
+        <button type="button" id="plan-fpl">Export .fpl</button>
         <button type="button" id="plan-copy">Copy SkyVector link</button>
       </div>
+    </div>
+
+    <h3>2. Aircraft</h3>
+    <form id="aircraft-form">
+      <div class="fields">
+        <label for="glide-ratio">Glide ratio</label>
+        <span><input type="number" id="glide-ratio" min="1" max="100" step="any" required> : 1</span>
+        <label for="landing-ft">Minimum landing distance</label>
+        <span><input type="number" id="landing-ft" min="1" max="20000" step="any" required> ft</span>
+        <label for="safety-percent">Safety factor</label>
+        <span><input type="number" id="safety-percent" min="0" max="90" step="any" value="25" required> %</span>
+      </div>
+      <p><label><input type="checkbox" id="unpaved-ok"> Allow grass and other unpaved strips</label></p>
+      <small>The safety factor is taken off the glide ratio: 10:1 with 25% is planned as 7.5:1.</small>
+      <div class="row"><button type="submit" class="primary" id="glide-run" disabled>Calculate</button></div>
+      <small id="glide-hint">Show a flight plan on the map first.</small>
+    </form>
+    <div id="glide-progress" hidden>
+      <progress id="glide-bar" aria-labelledby="glide-status"></progress>
+      <small id="glide-status"></small>
+    </div>
+    <p id="glide-error" class="error" role="alert" hidden></p>
+
+    <div id="glide-result" hidden>
+      <h3>Minimum cruise altitude</h3>
+      <p id="glide-altitude" role="status"></p>
+      <p><small id="glide-limit"></small></p>
+      <p class="caution">Assumes still air, level cruise at this altitude for the whole route, and no terrain
+        in the way. Check terrain, wind, and the climb and descent yourself.</p>
+      <table>
+        <thead><tr><th class="range">nm along</th><th>Landing field</th></tr></thead>
+        <tbody id="glide-fields"></tbody>
+      </table>
+      <small>Move the cursor along the route to see the glide range and landing field at any point.</small>
     </div>
   </dialog>
 </div>
@@ -160,6 +197,7 @@ coords.onAdd = () => {
 };
 coords.addTo(map);
 </script>
+<script src="{{ url_for('static', filename='glide.js') }}"></script>
 <script src="{{ url_for('static', filename='flightplan.js') }}"></script>
 </body>
 </html>

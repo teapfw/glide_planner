@@ -1,4 +1,5 @@
 .venv/
 .env
 tile_cache/
+airport_cache.json
 __pycache__/

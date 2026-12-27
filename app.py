@@ -8,6 +8,7 @@ caches them on disk because OpenAIP rate-limits its tile service.
 
 import argparse
 import base64
+import json
 import os
 import tempfile
 import threading
@@ -20,7 +21,9 @@ import requests
 from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, render_template, request
 
+import airports
 import flightplan
+import glide
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
@@ -30,6 +33,7 @@ UPSTREAM = "https://api.tiles.openaip.net/api/data"
 CORE_API = "https://api.core.openaip.net/api"
 LOOKUP_FIELDS = "name,icaoCode,altIdentifier,identifier,type,country,geometry,magneticDeclination"
 CACHE_DIR = ROOT / "tile_cache"
+AIRPORT_CACHE = ROOT / "airport_cache.json"
 CACHE_SECONDS = 7 * 24 * 3600
 LAYERS = {"openaip"}  # the API spec also lists "hotspots", but the server rejects it
 MIN_ZOOM, MAX_ZOOM = 2, 17
@@ -193,6 +197,87 @@ def read_flightplan():
         return jsonify(error=str(error)), 400
     except LookupFailed as error:
         return jsonify(error=str(error)), 502
+
+
+def fetch_airport_page(number: int) -> dict:
+    """One page of OpenAIP's whole airport list, retrying brief failures."""
+    if not API_KEY:
+        raise LookupFailed("Finding landing fields needs an OpenAIP API key in .env.")
+    for attempt in range(3):
+        try:
+            response = http.get(
+                f"{CORE_API}/airports",
+                params={"limit": 1000, "page": number, "sortBy": "_id", "fields": airports.FIELDS},
+                headers={"x-openaip-api-key": API_KEY},
+                timeout=60,
+            )
+            if response.status_code in (401, 403):
+                raise LookupFailed("OpenAIP rejected the API key. Check it in .env.")
+            response.raise_for_status()
+            return response.json()
+        except (requests.RequestException, ValueError):
+            if attempt < 2:
+                time.sleep(3 * (attempt + 1))
+    raise LookupFailed("Could not download the airport list from OpenAIP. Try again in a moment.")
+
+
+def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft]:
+    """Check a glide request. Raises GlideError with a message for the user."""
+    def number(name: str, label: str, low: float, high: float) -> float:
+        value = body.get(name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+            raise glide.GlideError(f"{label} must be between {low:g} and {high:g}.")
+        return float(value)
+
+    if not isinstance(body, dict):
+        raise glide.GlideError("The request could not be read.")
+    aircraft = glide.Aircraft(
+        glide_ratio=number("glide_ratio", "Glide ratio", 1, 100),
+        landing_ft=number("landing_ft", "Minimum landing distance", 1, 20000),
+        unpaved_ok=body.get("unpaved_ok") is True,
+        safety_percent=number("safety_percent", "Safety factor", 0, 90),
+    )
+    try:
+        points = [flightplan.Point("", float(lat), float(lon)) for lat, lon in body["points"]]
+    except (KeyError, TypeError, ValueError):
+        points = []
+    if (not 2 <= len(points) <= flightplan.MAX_TOKENS
+            or not all(abs(p.lat) <= 90 and abs(p.lon) <= 180 for p in points)):
+        raise glide.GlideError("Show a flight plan on the map first.")
+    return points, aircraft
+
+
+@app.post("/api/glide")
+def glide_options():
+    """Stream one JSON object per line: progress, then either a result or an error."""
+    try:
+        points, aircraft = read_glide_request(request.get_json(silent=True))
+    except glide.GlideError as error:
+        return jsonify(error=str(error)), 400
+
+    def lines():
+        def relay(generator, label=None):
+            while True:
+                try:
+                    step = next(generator)
+                except StopIteration as stop:
+                    return stop.value
+                stage, done, total = (label, *step) if label else step
+                yield json.dumps({"stage": stage, "done": done, "total": total}) + "\n"
+
+        try:
+            known = yield from relay(
+                airports.load(AIRPORT_CACHE, CACHE_SECONDS, fetch_airport_page, write_atomic), "airports"
+            )
+            result = yield from relay(glide.calculate(points, known, aircraft))
+            yield json.dumps({"result": result}) + "\n"
+        except (glide.GlideError, LookupFailed) as error:
+            yield json.dumps({"error": str(error)}) + "\n"
+        except Exception:
+            app.logger.exception("Glide calculation failed")
+            yield json.dumps({"error": "The calculation failed. Details are in the app's terminal."}) + "\n"
+
+    return Response(lines(), mimetype="application/x-ndjson", headers={"Cache-Control": "no-store"})
 
 
 def main() -> None:

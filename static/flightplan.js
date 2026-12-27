@@ -42,10 +42,15 @@
     $("plan-error").hidden = !message;
   }
 
+  function announce() {
+    document.dispatchEvent(new CustomEvent("planchange", { detail: plan })); // glide.js listens
+  }
+
   function clearPlan() {
     plan = null;
     routeLayer.clearLayers();
     $("plan-result").hidden = true;
+    announce();
   }
 
   function drawPlan(fit) {
@@ -98,7 +103,7 @@
       }
       return row;
     }));
-    $("plan-total").textContent = plan.total_nm.toFixed(1);
+    $("plan-summary").textContent = `${plan.waypoints.length} waypoints, ${plan.total_nm.toFixed(1)} nm`;
     $("plan-result").hidden = false;
   }
 
@@ -120,6 +125,7 @@
       storePlan(plan.route);
       showResult();
       drawPlan(fit);
+      announce();
     } catch (error) {
       if (mine !== latest) return;
       clearPlan(); // never leave an old route up beside new text
