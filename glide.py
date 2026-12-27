@@ -3,8 +3,9 @@
 The route is cut into stretches of at most 1 nm. A stretch is covered when one field can
 be reached from both of its ends. In still air the area that can reach a field is a circle,
 so everything between the two ends can reach it too: there are no gaps between the marks.
+With wind it is close to an ellipse, for which the same holds.
 
-Assumes still air, level cruise and no terrain in the way. The field counts as reached when
+Assumes level cruise and no terrain in the way, and still air unless given a winds.Flight. The field counts as reached when
 the glide arrives at its elevation, so the safety factor is the only margin.
 """
 
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+import winds
 from flightplan import EARTH_NM, Point, distance_nm, project, true_course
 
 FT_PER_NM = 1852 / 0.3048
@@ -82,10 +84,23 @@ def usable_fields(airports: list[dict], aircraft: Aircraft) -> list[dict]:
     return fields
 
 
-def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, floor_ft: float = -math.inf):
+def offsets(lat, lon, where: np.ndarray, cosines: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(east, north) in nm from places to unit vectors, given the cosine of the angle to each."""
+    lat, lon = np.radians(lat), np.radians(lon)
+    x, y, z = where.T
+    east = y * np.cos(lon) - x * np.sin(lon)
+    north = z * np.cos(lat) - np.sin(lat) * (x * np.cos(lon) + y * np.sin(lon))
+    nm = np.arccos(np.clip(cosines, -1, 1)) * EARTH_NM
+    scale = nm / np.maximum(np.hypot(east, north), 1e-12)
+    return east * scale, north * scale
+
+
+def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, floor_ft: float = -math.inf,
+              flight: "winds.Flight | None" = None):
     """Generator that returns the result, yielding (stage, done, total) as it goes.
 
     `floor_ft` is the minimum flight plan altitude: no altitude in the result is below it.
+    With a flight, glides drift with the wind forecast for the time each place is passed.
     """
     samples = sample_route(points)
     fields = usable_fields(airports, aircraft)
@@ -93,33 +108,55 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, flo
     where = unit_vectors([a["lat"] for a in fields], [a["lon"] for a in fields])
     route = unit_vectors([s[0] for s in samples], [s[1] for s in samples])
 
-    # For each stretch list the fields worth considering: one that is both further away and
-    # no lower than another can never be the nearest reachable field. Fields are sorted from
-    # low to high, so those are the ones no closer than some field before them.
+    per_nm = FT_PER_NM / aircraft.safe_ratio
+    if flight:
+        hours = flight.hours(samples)
+        tables = flight.tables([p[0] for p in samples], [p[1] for p in samples], hours, aircraft.safe_ratio)
+        most = 1 + winds.strength(tables, aircraft.safe_ratio)[-1]
+
+    def reach(i):
+        """(nm to every field, altitude in ft needed to glide there) from one sample."""
+        cosines = where @ route[i]
+        nm = np.arccos(np.clip(cosines, -1, 1)) * EARTH_NM
+        if not flight:
+            return nm, elevations + nm * per_nm
+        need = np.full(len(nm), np.inf)
+        # Not even the strongest tailwind brings the others into reach.
+        near = np.flatnonzero(elevations + nm * per_nm / most <= MAX_ALTITUDE_FT)
+        east, north = offsets(samples[i][0], samples[i][1], where[near], cosines[near])
+        need[near] = winds.glide_altitudes(tables[i:i + 1], np.zeros(len(near), int), east, north,
+                                           elevations[near], aircraft.safe_ratio)
+        return nm, need
+
+    # For each stretch list the fields worth considering, from far to near: one that is both
+    # further away and needs no less altitude than another is never the nearest in reach.
     stretches = len(samples) - 1
     options, starts, count = [], [], 0
-    per_nm = FT_PER_NM / aircraft.safe_ratio
-
-    def local_altitude(cosines):
-        return float((elevations + np.arccos(np.clip(cosines, -1, 1)) * EARTH_NM * per_nm).min())
-
-    before = where @ route[0]  # cosine of the angle to each field: larger is closer
-    local = [local_altitude(before)]
+    nm_before, before = reach(0)
+    local = [float(before.min())]
     for i in range(stretches):
-        after = where @ route[i + 1]
-        closeness = np.minimum(before, after)  # from whichever end is further away
-        closest_so_far = np.maximum.accumulate(closeness)
-        keep = np.flatnonzero(np.append(True, closeness[1:] > closest_so_far[:-1]))
-        options.append((keep, np.arccos(np.clip(closeness[keep], -1, 1)) * EARTH_NM))
+        nm_after, after = reach(i + 1)
+        need = np.maximum(before, after)  # from whichever end needs more
+        near = np.flatnonzero(need <= MAX_ALTITUDE_FT)
+        if not len(near):
+            raise GlideError(
+                f"No suitable landing field is within reach at some points, even from {MAX_ALTITUDE_FT:,} ft. "
+                f"The first is {samples[i][2]:.0f} nm along the route."
+            )
+        nm = np.maximum(nm_before, nm_after)
+        near = near[np.lexsort((need[near], nm[near]))]
+        best_so_far = np.minimum.accumulate(need[near])
+        keep = near[np.append(True, need[near][1:] < best_so_far[:-1])][::-1]
+        options.append((keep, nm[keep], need[keep]))
         starts.append(count)
         count += len(keep)
-        local.append(local_altitude(after))
-        before = after
+        local.append(float(after.min()))
+        nm_before, before = nm_after, after
         if i % 25 == 0 or i == stretches - 1:
             yield "route", i + 1, stretches
     field = np.concatenate([o[0] for o in options])
     distance = np.concatenate([o[1] for o in options])
-    needed = elevations[field] + distance * per_nm
+    needed = np.concatenate([o[2] for o in options])
     order = np.arange(count)
 
     def nearest_reachable(altitude: float) -> np.ndarray:
@@ -128,13 +165,6 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, flo
         return np.maximum.reduceat(np.where(needed <= altitude, order, -1), starts)
 
     chosen = nearest_reachable(MAX_ALTITUDE_FT)
-    if (chosen < 0).any():
-        gap = np.flatnonzero(chosen < 0)
-        raise GlideError(
-            f"No suitable landing field is within reach at some points, even from {MAX_ALTITUDE_FT:,} ft. "
-            f"The first is {samples[gap[0]][2]:.0f} nm along the route."
-        )
-
     # Binary search to the foot: `low` never works or is not allowed, `high` always does.
     low, high = math.ceil(max(elevations[0], floor_ft)) - 1, MAX_ALTITUDE_FT
     steps, expected = 0, math.ceil(math.log2(high - low))
@@ -155,14 +185,10 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, flo
     for option in chosen:
         assigned.append(used.setdefault(int(field[option]), len(used)))
 
-    # What the map needs to do the same for any other altitude: the options of each stretch
-    # that some altitude would choose, from the least altitude needed to the most.
-    choices = []
-    for start, (keep, nm) in zip(starts, options):
-        ask = needed[start:start + len(keep)]
-        later = np.append(np.minimum.accumulate(ask[::-1])[::-1][1:], np.inf)
-        choices.append([[used.setdefault(int(keep[k]), len(used)), round(float(ask[k]), 1)]
-                        for k in np.flatnonzero((ask < later) & (ask <= MAX_ALTITUDE_FT))])
+    # What the map needs to do the same for any other altitude: the options of each stretch,
+    # from the least altitude needed to the most.
+    choices = [[[used.setdefault(int(k), len(used)), round(float(ask), 1)] for k, ask in zip(keep, asks)]
+               for keep, _, asks in options]
 
     landing = []
     for index in used:
@@ -176,7 +202,7 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, flo
             spans[-1]["to_nm"] = samples[i + 1][2]
         else:
             spans.append({"airport": airport, "from_nm": samples[i][2], "to_nm": samples[i + 1][2]})
-    return {
+    result = {
         "altitude_ft": high,
         "safe_ratio": aircraft.safe_ratio,
         "samples": samples,
@@ -194,3 +220,13 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, flo
                   # What the landing fields alone ask for, and whether the minimum decides instead.
                   "needed_ft": float(cheapest[limit]), "by_floor": bool(cheapest[limit] <= floor_ft)},
     }
+    if flight:
+        east, north = flight.forecast.wind_at([p[0] for p in samples], [p[1] for p in samples], hours, high).T
+        speed = np.hypot(east, north)
+        result["wind"] = {
+            "minutes": round((hours[-1] - hours[0]) * 60),
+            "from_kt": round(float(speed.min())), "to_kt": round(float(speed.max())),
+            "levels": winds.LEVELS.tolist(),
+            "tables": [[float(f"{v:.6g}") for v in table.ravel()] for table in tables],
+        }
+    return result

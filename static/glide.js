@@ -13,6 +13,7 @@
   };
   const TIGHT_SHARE = 0.1; // "only just" means within the top tenth of the cruise altitude
   const TAPE_PX = 12, STRIPE_PX = 6; // width of the tape, and of each stripe on it
+  const WIND_CREDIT = 'Wind forecast by <a href="https://open-meteo.com">Open-Meteo</a> (CC BY 4.0)';
   const HOVER_PX = 30; // how close the cursor must be to the path
   const $ = (id) => document.getElementById(id);
   const form = $("aircraft-form"), button = $("glide-run"), bar = $("glide-bar");
@@ -21,6 +22,8 @@
     minimum_ft: $("minimum-ft"), corridor_nm: $("corridor-nm"), corrections: $("corrections"), extra_percent: $("extra-percent"),
   };
   const unpaved = $("unpaved-ok"), avoidB = $("avoid-b"), showGrid = $("show-grid");
+  const useWeather = $("use-weather"), departure = $("departure");
+  const speeds = { cruise_kt: $("cruise-kt"), glide_kt: $("glide-kt") };
   const corridorLayer = L.layerGroup().addTo(map);
   const pathLayer = L.layerGroup().addTo(map);
   const tapeLayer = L.layerGroup().addTo(map);
@@ -51,6 +54,7 @@
   let result = null; // the path the cursor follows: the safe one, or the nominal one if there is none
   let running = null; // AbortController of the calculation in progress
   const feet = (value) => Math.round(value).toLocaleString("en-US");
+  const duration = (minutes) => `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
   const label = (airport) => airport.ident || airport.name || "Unnamed field";
 
   // --- Corridor ---
@@ -86,7 +90,7 @@
 
   // --- Cursor preview ---
   const pathDot = L.circleMarker([0, 0], { radius: 6, color: "#fff", weight: 2, fillColor: "#111", fillOpacity: 1, interactive: false });
-  const ring = L.circle([0, 0], { radius: 1, color: FIELD_COLOR, weight: 2, fillOpacity: 0.08, interactive: false });
+  const ring = L.polygon([], { smoothFactor: 0, color: FIELD_COLOR, weight: 2, fillOpacity: 0.08, interactive: false });
   const glideLine = L.polyline([], { color: "#111", weight: 3, dashArray: "7 7", interactive: false });
   const preview = L.layerGroup([ring, glideLine, pathDot]);
   const previewText = document.createElement("span");
@@ -116,28 +120,95 @@
     return best;
   }
 
-  // How far the aircraft can glide before it is down at the selected field's elevation.
-  const rangeNm = (stretch) =>
-    Math.max(0, cruise.ft - result.airports[cruise.assigned[stretch]].elev_ft) * result.safe_ratio / FT_PER_NM;
-
-  // Ranges belong to the middle of each stretch; blend between them so the ring grows smoothly.
-  function smoothRangeNm(i, along) {
+  // Fields belong to the middle of each stretch; blend their elevations so the ring grows smoothly.
+  function smoothElevation(i, along) {
     const { samples } = result, { assigned } = cruise;
+    const elevation = (k) => result.airports[assigned[k]].elev_ft;
     const middle = (k) => (samples[k][2] + samples[k + 1][2]) / 2;
     const other = Math.min(assigned.length - 1, Math.max(0, along < middle(i) ? i - 1 : i + 1));
-    if (other === i) return rangeNm(i);
+    if (other === i) return elevation(i);
     const t = (along - middle(i)) / (middle(other) - middle(i));
-    return rangeNm(i) + t * (rangeNm(other) - rangeNm(i));
+    return elevation(i) + t * (elevation(other) - elevation(i));
+  }
+
+  // --- Glides in the wind (see winds.py for the reasoning) ---
+  // A row of the wind table a fraction t along stretch i, at some altitude.
+  function windRow(i, t, ft) {
+    const { levels, tables } = result.wind;
+    let k = levels.findIndex((level) => level > ft) - 1;
+    if (k < 0) k = ft < levels[0] ? 0 : levels.length - 2;
+    const up = Math.min(1, Math.max(0, (ft - levels[k]) / (levels[k + 1] - levels[k])));
+    const a = tables[i], b = tables[i + 1];
+    return Array.from({ length: 10 }, (_, c) => {
+      const at = (table) => table[10 * k + c] + up * (table[10 * k + 10 + c] - table[10 * k + c]);
+      return at(a) + t * (at(b) - at(a));
+    });
+  }
+
+  // The drift in nm of a glide between two altitudes: a fixed part, and a part that grows with
+  // the distance glided [east, north] because the wind differs from place to place.
+  function driftOf(i, t, high, low) {
+    if (!result.wind) return { fixed: [0, 0], matrix: [0, 0, 0, 0] };
+    const top = windRow(i, t, high), bottom = windRow(i, t, low), depth = Math.max(1e-6, high - low);
+    const change = (c) => top[c] - bottom[c];
+    const grow = (c) => (high * change(c) - 1000 * change(c + 4)) / depth;
+    return { fixed: [change(0), change(1)], matrix: [grow(2), grow(4), grow(3), grow(5)] };
+  }
+
+  // How far a glide has to go through the air, in nm, to cover [east, north] over the ground.
+  function airDistance([east, north], { fixed, matrix: [a, b, c, d] }) {
+    return Math.hypot(east - fixed[0] - a * east - b * north, north - fixed[1] - c * east - d * north);
+  }
+
+  // [east, north] in nm from one place to another.
+  function offsetTo(here, lat, lng) {
+    const rad = Math.PI / 180, a = here.lat * rad, b = lat * rad, turn = (lng - here.lng) * rad;
+    const course = Math.atan2(Math.sin(turn) * Math.cos(b), Math.cos(a) * Math.sin(b) - Math.sin(a) * Math.cos(b) * Math.cos(turn));
+    const nm = map.distance(here, [lat, lng]) / 1852;
+    return [nm * Math.sin(course), nm * Math.cos(course)];
+  }
+
+  function placeAt(here, east, north) {
+    const rad = Math.PI / 180, arc = Math.hypot(east, north) * 1852 / 6371000, course = Math.atan2(east, north), a = here.lat * rad;
+    const b = Math.asin(Math.sin(a) * Math.cos(arc) + Math.cos(a) * Math.sin(arc) * Math.cos(course));
+    const turn = Math.atan2(Math.sin(course) * Math.sin(arc) * Math.cos(a), Math.cos(arc) - Math.sin(a) * Math.sin(b));
+    return [b / rad, here.lng + turn / rad];
+  }
+
+  // The outline of everything within reach: a circle in still air, an ellipse shifted downwind otherwise.
+  function reachOutline(here, { fixed, matrix: [a, b, c, d] }, airNm) {
+    const size = (1 - a) * (1 - d) - b * c;
+    return Array.from({ length: 90 }, (_, k) => {
+      const angle = k * Math.PI / 45;
+      const x = fixed[0] + airNm * Math.sin(angle), y = fixed[1] + airNm * Math.cos(angle);
+      return placeAt(here, ((1 - d) * x + b * y) / size, (c * x + (1 - a) * y) / size);
+    });
+  }
+
+  // The lowest altitude from which a field can be reached from a place on stretch i.
+  function altitudeFor(here, i, t, airport) {
+    const way = offsetTo(here, airport.lat, airport.lng);
+    const perNm = FT_PER_NM / result.safe_ratio;
+    if (!result.wind) return airport.elev_ft + Math.hypot(...way) * perNm;
+    const enough = (ft) => (ft - airport.elev_ft) / perNm >= airDistance(way, driftOf(i, t, ft, airport.elev_ft));
+    const { levels } = result.wind;
+    const k = levels.findIndex((level) => level > airport.elev_ft && enough(level));
+    if (k < 0) return Infinity;
+    let low = Math.max(airport.elev_ft, levels[k - 1]), high = levels[k];
+    while (high - low > 0.1) {
+      const middle = (low + high) / 2;
+      if (enough(middle)) high = middle; else low = middle;
+    }
+    return high;
   }
 
   // The lowest altitude that keeps a landing field in reach at a place on stretch i, and that field.
-  function lowestSafe(here, i) {
+  function lowestSafe(here, i, t) {
     let best = { ft: Infinity };
     for (const options of result.choices.slice(Math.max(0, i - 1), i + 2)) {
       for (const [index] of options) {
         const airport = result.airports[index];
-        const nm = map.distance(here, [airport.lat, airport.lng]) / 1852;
-        const ft = airport.elev_ft + nm * FT_PER_NM / result.safe_ratio;
+        const ft = altitudeFor(here, i, t, airport);
         if (ft < best.ft) best = { ft, airport };
       }
     }
@@ -150,7 +221,7 @@
     if (!(px <= HOVER_PX)) { hidePreview(); return; }
     const a = result.samples[i], b = result.samples[i + 1];
     const [lat, lon, along] = a.map((v, k) => v + t * (b[k] - v));
-    const here = L.latLng(lat, lon), lowest = lowestSafe(here, i);
+    const here = L.latLng(lat, lon), lowest = lowestSafe(here, i, t);
     const reached = cruise.reached[i], short = !reached && lowest.ft > cruise.ft;
     const airport = reached ? result.airports[cruise.assigned[i]] : lowest.airport;
     const there = L.latLng(airport.lat, airport.lng);
@@ -159,9 +230,11 @@
     pathDot.setLatLng(here);
     glideLine.setLatLngs([here, there]);
     // Never let blending draw the ring short of a field in reach, or up to one that is not.
-    const range = reached ? smoothRangeNm(i, along)
-      : Math.max(0, cruise.ft - airport.elev_ft) * result.safe_ratio / FT_PER_NM;
-    ring.setLatLng(here).setRadius((short ? Math.min(range, nm) : Math.max(range, nm)) * 1852);
+    const elevation = Math.min(cruise.ft, reached ? smoothElevation(i, along) : airport.elev_ft);
+    const drift = driftOf(i, t, cruise.ft, elevation);
+    const range = (cruise.ft - elevation) * result.safe_ratio / FT_PER_NM;
+    const way = airDistance(offsetTo(here, airport.lat, airport.lng), drift);
+    ring.setLatLngs(reachOutline(here, drift, short ? Math.min(range, way) : Math.max(range, way)));
     ring.setStyle({ color: short ? SHORT_COLOR : FIELD_COLOR });
     glideLine.setStyle({ color: short ? SHORT_COLOR : "#111" });
     previewText.textContent =
@@ -180,6 +253,7 @@
 
   // --- Results ---
   function clearResult() {
+    if (result?.wind) map.attributionControl.removeAttribution(WIND_CREDIT);
     result = null;
     pixels = null;
     tapes = [];
@@ -377,6 +451,7 @@
       ["Minimum cruise altitude", (p) => `${feet(p.altitude_ft)} ft`],
       ["Average altitude needed", (p) => `${feet(p.average_ft)} ft`],
       ["Distance", (p) => `${p.length_nm.toFixed(1)} nm`],
+      ...((safe || nominal).wind ? [["Time en route", (p) => duration(p.wind.minutes)]] : []),
       ["Added course corrections", (p) => String(p.turns.length)],
     ];
     $("glide-compare").tBodies[0].replaceChildren(...rows.map(([name, value]) => {
@@ -403,6 +478,15 @@
       return item;
     }));
     $("glide-notes").hidden = !data.notes.length;
+    const { wind } = result;
+    $("wind-row").hidden = !wind;
+    $("assumed-wind").textContent = wind ? "the forecast winds" : "still air";
+    if (wind) {
+      map.attributionControl.addAttribution(WIND_CREDIT);
+      const arrival = new Date(new Date(departure.value).getTime() + wind.minutes * 60000);
+      $("wind-text").textContent = `Forecast wind at ${feet(result.altitude_ft)} ft along the path: ` +
+        `${wind.from_kt}–${wind.to_kt} kt. Arrival about ${arrival.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.`;
+    }
     // Put each field on the same copy of the world as the part of the path that uses it.
     result.choices.forEach((options, i) => options.forEach(([index]) => {
       const airport = result.airports[index];
@@ -431,6 +515,7 @@
     airports: (done, total) => total > 1
       ? `Downloading the airport list, ${done} of ${total}. This is only needed once a week.`
       : "Downloading the airport list…",
+    weather: () => "Getting the wind forecast from Open-Meteo…",
     airspace: () => "Downloading class B airspace. This is only needed once a week.",
     route: (done, total) => `Checking landing fields, ${done} of ${total} stretches`,
     search: (done, total) => `Finding the lowest altitude, step ${done} of ${total}`,
@@ -489,6 +574,10 @@
           points: plan.waypoints.map((w) => [w.lat, w.lon]),
           unpaved_ok: unpaved.checked,
           avoid_class_b: avoidB.checked,
+          weather: useWeather.checked ? {
+            departure: new Date(departure.value).toISOString(),
+            cruise_kt: speeds.cruise_kt.valueAsNumber, glide_kt: speeds.glide_kt.valueAsNumber,
+          } : null,
           ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.valueAsNumber])),
         }),
       });
@@ -513,6 +602,13 @@
     }
   }
 
+  function showWeatherFields() {
+    $("weather-fields").hidden = $("weather-fields").disabled = !useWeather.checked;
+    const when = new Date(departure.value);
+    $("departure-utc").textContent = (isNaN(when) ? "" : `Departure ${when.toISOString().slice(0, 16).replace("T", " ")} UTC. `) +
+      "Your route is sent to Open-Meteo.";
+  }
+
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (running) stop();
@@ -522,6 +618,7 @@
   form.addEventListener("input", (event) => {
     if (event.target === showGrid) return; // only changes what is drawn
     if (event.target === inputs.corridor_nm) drawCorridor();
+    showWeatherFields();
     stop();
     clearResult();
     showError("");
@@ -529,7 +626,8 @@
       localStorage.setItem(AIRCRAFT_KEY, JSON.stringify({
         unpaved_ok: unpaved.checked,
         avoid_class_b: avoidB.checked,
-        ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value])),
+        use_weather: useWeather.checked,
+        ...Object.fromEntries(Object.entries({ ...inputs, ...speeds }).map(([key, input]) => [key, input.value])),
       }));
     } catch { /* storage may be blocked */ }
   });
@@ -556,10 +654,15 @@
   try {
     const saved = JSON.parse(localStorage.getItem(AIRCRAFT_KEY));
     if (saved) {
-      for (const [key, input] of Object.entries(inputs)) if (saved[key] !== undefined) input.value = saved[key];
+      for (const [key, input] of Object.entries({ ...inputs, ...speeds })) if (saved[key] !== undefined) input.value = saved[key];
       unpaved.checked = saved.unpaved_ok === true;
       avoidB.checked = saved.avoid_class_b === true;
+      useWeather.checked = saved.use_weather === true;
     }
   } catch { /* ignore a corrupt or unavailable store */ }
+  // The departure is not saved, since it would soon be in the past. Suggest the next full hour.
+  const soon = new Date(Math.ceil(Date.now() / 3600000) * 3600000);
+  departure.value = new Date(soon.getTime() - soon.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  showWeatherFields();
   setRunning(null);
 }

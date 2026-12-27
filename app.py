@@ -15,8 +15,10 @@ import threading
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 
+import numpy as np
 import requests
 from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, render_template, request
@@ -26,6 +28,7 @@ import airspace
 import flightplan
 import glide
 import roadmap
+import winds
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
@@ -254,7 +257,7 @@ def read_route(body) -> tuple[list[flightplan.Point], float]:
     return points, read_number(body, "corridor_nm", "Corridor width", 2, 50)
 
 
-def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft, dict, bool]:
+def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft, dict, bool, dict | None]:
     """Check a glide request. Raises GlideError with a message for the user."""
     points, width = read_route(body)
 
@@ -273,7 +276,28 @@ def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft, di
         "extra": number("extra_percent", "Maximum extra distance", 0, 100) / 100,
         "floor_ft": number("minimum_ft", "Minimum flight plan altitude", 0, glide.MAX_ALTITUDE_FT),
     }
-    return points, aircraft, search, body.get("avoid_class_b") is True
+    weather = body.get("weather")
+    if weather is not None:
+        if not isinstance(weather, dict):
+            raise glide.GlideError("The request could not be read.")
+        weather = {
+            "departure": winds.parse_departure(weather.get("departure")),
+            "cruise_kt": read_number(weather, "cruise_kt", "Cruise speed", 40, 600),
+            "glide_kt": read_number(weather, "glide_kt", "Best glide speed", 20, 300),
+        }
+    return points, aircraft, search, body.get("avoid_class_b") is True, weather
+
+
+def plan_flight(points: list[flightplan.Point], still: dict | None, search: dict, weather: dict) -> winds.Flight:
+    """A flight in the forecast wind. `still` is the result in still air, if there is one."""
+    samples = glide.sample_route(points)
+    length = samples[-1][2] * (1 + search["extra"])
+    end = weather["departure"] + timedelta(hours=winds.flight_hours(length, weather["cruise_kt"]))
+    forecast = winds.Forecast.load(np.array([s[0] for s in samples]), np.array([s[1] for s in samples]),
+                                   search["width"], weather["departure"], end)
+    # The altitude is not known yet, and only matters for the ground speed.
+    altitude = still["altitude_ft"] if still else max(10_000, search["floor_ft"])
+    return winds.Flight(forecast, weather["departure"], weather["cruise_kt"], weather["glide_kt"], altitude)
 
 
 @app.post("/api/corridor")
@@ -289,8 +313,8 @@ def corridor_shape():
 def glide_options():
     """Stream one JSON object per line: progress, then either a result or an error."""
     try:
-        points, aircraft, search, avoid_class_b = read_glide_request(request.get_json(silent=True))
-    except glide.GlideError as error:
+        points, aircraft, search, avoid_class_b, weather = read_glide_request(request.get_json(silent=True))
+    except (glide.GlideError, winds.WeatherError) as error:
         return jsonify(error=str(error)), 400
 
     def lines():
@@ -313,25 +337,35 @@ def glide_options():
                     airports.load(AIRSPACE_CACHE, CACHE_SECONDS, fetch_class_b_page, write_atomic,
                                   airspace.reduce_airspace, "airspace"), "airspace"
                 )
+            flight = None
+            if weather:
+                yield json.dumps({"stage": "weather", "done": 0, "total": 1}) + "\n"
+                try:
+                    still = yield from relay(glide.calculate(points, known, aircraft, search["floor_ft"]))
+                except glide.GlideError:
+                    still = None
+                flight = plan_flight(points, still, search, weather)
             # Either path can fail alone, for example when only the nominal one has a gap.
             nominal = safe = None
             grid, notes = [], []
             try:
-                nominal = yield from relay(glide.calculate(points, known, aircraft, search["floor_ft"]))
+                nominal = yield from relay(glide.calculate(points, known, aircraft, search["floor_ft"], flight))
             except glide.GlideError as error:
                 notes.append(f"Nominal path: {error}")
             try:
-                path, nodes = yield from relay(roadmap.plan(points, known, aircraft, **search, avoid=zones))
+                path, nodes = yield from relay(roadmap.plan(points, known, aircraft, **search, avoid=zones, flight=flight))
                 grid = nodes.round(6).tolist()
-                safe = yield from relay(glide.calculate(path, known, aircraft, search["floor_ft"]))
+                safe = yield from relay(glide.calculate(path, known, aircraft, search["floor_ft"], flight))
             except glide.GlideError as error:
                 notes.append(f"Safe path: {error}")
             if not nominal and not safe:
                 raise glide.GlideError(" ".join(dict.fromkeys(note.split(": ", 1)[1] for note in notes)))
+            if safe and nominal and flight:
+                del nominal["wind"]["tables"]  # large, and the page only needs those of the path it follows
             yield json.dumps(
                 {"result": {"nominal": nominal, "safe": safe, "grid": grid, "notes": notes}}
             ) + "\n"
-        except (glide.GlideError, LookupFailed) as error:
+        except (glide.GlideError, LookupFailed, winds.WeatherError) as error:
             yield json.dumps({"error": str(error)}) + "\n"
         except Exception:
             app.logger.exception("Glide calculation failed")

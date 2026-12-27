@@ -28,8 +28,9 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 import airspace
+import winds
 from flightplan import EARTH_NM, Point, distance_nm
-from glide import FT_PER_NM, Aircraft, GlideError, sample_route, unit_vectors, usable_fields
+from glide import FT_PER_NM, Aircraft, GlideError, offsets, sample_route, unit_vectors, usable_fields
 
 GRID_NM = 2.0
 RASTER_NM = 0.5  # resolution of the altitude map that edges are integrated over
@@ -38,6 +39,7 @@ OUTSIDE_NM = 0.75  # slack at the corridor's edge, just over the diagonal of a r
 DIRECTION_NM = 50.0  # stretch of the leg that defines "forwards"
 EXEMPT_NM = 2.0  # how near the nominal route's own class B parts others are not avoided
 TURN_COST = 10.0  # ft x nm for each edge: far too little to matter, but it avoids pointless turns
+OUT_OF_REACH_FT = 120_000  # stands in for the altitude where not even 60,000 ft is enough
 MAX_NODES = 6500
 MAX_WORK = 1.0e9  # rough number of altitude look-ups, up to about a minute
 
@@ -208,7 +210,9 @@ class AltitudeMap:
     """
 
     def __init__(self, corridor: Corridor, fields: list[dict], aircraft: Aircraft,
-                 floor_ft: float = -math.inf, class_b: ClassB | None = None):
+                 floor_ft: float = -math.inf, class_b: ClassB | None = None,
+                 flight: winds.Flight | None = None, hours: np.ndarray | None = None):
+        """`hours` is the time at each corridor station, for a flight in the wind."""
         route = corridor.vectors
         centre = route.mean(axis=0)
         centre /= np.linalg.norm(centre)
@@ -233,7 +237,11 @@ class AltitudeMap:
 
         # Infinite outside the corridor, so any edge that strays out gets an infinite cost.
         self.altitude = np.full(len(cells), np.inf, np.float32)
-        self.altitude[inside] = local_altitudes(cells[inside], corridor, fields, aircraft)
+        if flight:
+            when = np.interp(self.station[inside], corridor.stations, hours)
+            self.altitude[inside] = local_altitudes_in_wind(cells[inside], when, corridor, hours, fields, aircraft, flight)
+        else:
+            self.altitude[inside] = local_altitudes(cells[inside], corridor, fields, aircraft)
         # Class B is closed in the same way. The leg itself may always be flown, so keep both maps.
         self.unrestricted = self.altitude
         if class_b:
@@ -290,6 +298,69 @@ def local_altitudes(at: np.ndarray, corridor: Corridor, fields: list[dict], airc
         (elevation + angle_nm(at[i:i + rows] @ where.T) * per_nm).min(axis=1)
         for i in range(0, len(at), rows)
     ])
+
+
+def local_altitudes_in_wind(at: np.ndarray, when: np.ndarray, corridor: Corridor, hours: np.ndarray,
+                            fields: list[dict], aircraft: Aircraft, flight: winds.Flight) -> np.ndarray:
+    """Like local_altitudes, for glides that drift with the wind at the time in `when`."""
+    ratio, per_nm = aircraft.safe_ratio, FT_PER_NM / aircraft.safe_ratio
+    elevation = np.array([f["elev_ft"] for f in fields], float)
+    where = unit_vectors([f["lat"] for f in fields], [f["lon"] for f in fields])
+    caps = np.array([10_000, 20_000, 30_000, 44_000, 60_000])
+    levels = np.searchsorted(winds.LEVELS, caps)
+
+    def enough(still, elevation, strength):
+        """An altitude that is certain to be enough at each place, from the altitudes in still air."""
+        result = np.full(len(still), float(caps[-1]))
+        for cap, share in zip(caps[::-1], strength[levels][::-1]):
+            if share < .95:
+                worst = (elevation + (still - elevation) / (1 - share)).min(axis=1)
+                result = np.where(worst <= cap, np.minimum(result, worst), result)
+        return result
+
+    # Drop fields too far away to be the best choice anywhere in the corridor.
+    lat, lon = lat_lon(corridor.vectors)
+    share = winds.strength(flight.tables(lat, lon, hours, ratio), ratio)
+    closest, highest = np.full(len(fields), np.inf), -np.inf
+    for block in np.array_split(corridor.vectors, max(1, len(corridor.vectors) // 50)):
+        nm = angle_nm(block @ where.T)
+        closest = np.minimum(closest, nm.min(axis=0))
+        highest = max(highest, enough(elevation + nm * per_nm, elevation, share).max())
+    reach = corridor.width + 3
+    # The wind away from the centre line may be somewhat stronger than on it.
+    highest = min(caps[-1], highest + 2 * reach * per_nm)
+    most = 1.2 * share[levels[np.searchsorted(caps, highest)]] + .1
+    keep = elevation + np.maximum(0, closest - reach) * per_nm / (1 + most) <= highest
+    elevation, where = elevation[keep], where[keep]
+
+    result = np.empty(len(at))
+    order = np.argsort(when, kind="stable")  # neighbours in one block share similar winds
+    for block in np.array_split(order, max(1, len(at) // 500)):
+        lat, lon = lat_lon(at[block])
+        tables = flight.tables(lat, lon, when[block], ratio)
+        share = winds.strength(tables, ratio)
+        cosines = at[block] @ where.T
+        still = elevation + angle_nm(cosines) * per_nm
+
+        def solve(place, field, top):
+            east, north = offsets(lat[place], lon[place], where[field], cosines[place, field])
+            return winds.glide_altitudes(tables, place, east, north, elevation[field], ratio, top)
+
+        # The best field in still air is a good first guess. Only fields that beat it matter.
+        everywhere = np.arange(len(block))
+        limit = enough(still, elevation, share)
+        lowest = solve(everywhere, still.argmin(axis=1), limit.max() + 1)
+        limit = np.minimum(limit, lowest)
+        strongest = share[levels[np.searchsorted(caps, limit.max())]]
+        place, field = np.nonzero(elevation + (still - elevation) / (1 + strongest) <= limit[:, None])
+        if strongest < .95:  # then more altitude always helps, so one look at the limit is enough
+            east, north = offsets(lat[place], lon[place], where[field], cosines[place, field])
+            better = winds.in_reach(tables, place, east, north, elevation[field], ratio, limit[place] + 1)
+            place, field = place[better], field[better]
+        np.minimum.at(lowest, place, solve(place, field, limit.max() + 1))
+        lowest[np.isinf(lowest)] = OUT_OF_REACH_FT
+        result[block] = lowest
+    return result
 
 
 def build_edges(vectors: np.ndarray, corridor: Corridor, chart: AltitudeMap, floor_ft: float = -math.inf):
@@ -444,7 +515,8 @@ def focal_search(length: np.ndarray, cost: np.ndarray, corrections: int, extra: 
 
 
 def plan_leg(start: Point, end: Point, fields: list[dict], aircraft: Aircraft,
-             width: float, corrections: int, extra: float, floor_ft: float, class_b: ClassB | None):
+             width: float, corrections: int, extra: float, floor_ft: float, class_b: ClassB | None,
+             flight: winds.Flight | None, clock):
     """Generator that returns ([(lat, lon) of each course correction], grid nodes)."""
     corridor = Corridor([start, end], width)
     expected = (corridor.length * 2 * width + math.pi * width ** 2) / GRID_NM ** 2  # with rounded ends
@@ -452,7 +524,7 @@ def plan_leg(start: Point, end: Point, fields: list[dict], aircraft: Aircraft,
         raise NoSafePath(f"The leg from {start.ident} to {end.ident} is too long to search with a corridor "
                          "this wide. Make the corridor narrower, or add a waypoint to split the leg.")
     nodes = grid_nodes(corridor)
-    chart = AltitudeMap(corridor, fields, aircraft, floor_ft, class_b)
+    chart = AltitudeMap(corridor, fields, aircraft, floor_ft, class_b, flight, clock and clock(corridor.stations))
     places = np.concatenate([[(start.lat, start.lon)], nodes, [(end.lat, end.lon)]])
     length, cost = yield from build_edges(unit_vectors(places[:, 0], places[:, 1]), corridor, chart, floor_ft)
     path = focal_search(length, cost + np.float32(TURN_COST), corrections, extra)
@@ -462,21 +534,31 @@ def plan_leg(start: Point, end: Point, fields: list[dict], aircraft: Aircraft,
 
 
 def plan(points: list[Point], airports: list[dict], aircraft: Aircraft,
-         width: float, corrections: int, extra: float, floor_ft: float = -math.inf, avoid: list[dict] = ()):
+         width: float, corrections: int, extra: float, floor_ft: float = -math.inf, avoid: list[dict] = (),
+         flight: winds.Flight | None = None):
     """Generator that returns (points of the safe path, grid nodes), yielding progress.
 
     Every point of the nominal route is kept. `corrections` and `extra` apply to each leg.
     `floor_ft` is the minimum flight plan altitude, and `avoid` has the class B zones to keep out of.
+    With a flight, places are passed at the time they would be on the nominal route.
     Points added in between have the kind "turn".
     """
     fields = usable_fields(airports, aircraft)
     class_b = ClassB(avoid, points) if avoid else None
     legs = list(zip(points, points[1:]))
     route, grids = [points[0]], [np.empty((0, 2))]
+    clock, flown = None, 0.0
+    if flight:
+        samples = np.array(sample_route(points))
+        times = flight.hours(samples)
     for i, (start, end) in enumerate(legs):
+        if flight:
+            def clock(stations, flown=flown):
+                return np.interp(stations + flown, samples[:, 2], times)
+        flown += distance_nm(start, end)
         yield "legs", i * 100, len(legs) * 100
         if distance_nm(start, end) >= GRID_NM:  # shorter legs have nothing to gain
-            work = plan_leg(start, end, fields, aircraft, width, corrections, extra, floor_ft, class_b)
+            work = plan_leg(start, end, fields, aircraft, width, corrections, extra, floor_ft, class_b, flight, clock)
             while True:
                 try:
                     _, done, total = next(work)

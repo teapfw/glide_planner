@@ -46,6 +46,8 @@
 #plan .cruise input { flex: 1; min-width: 0; }
 #plan .cruise output { min-width: 78px; text-align: right; font-weight: 600; }
 #plan .none { color: #b3392e; }
+#weather-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+#plan #departure { width: 200px; }
 #plan .safe-key { color: #1d5fa8; }
 #plan .nominal-key { color: #c2189b; }
 .glide-tip { font-weight: 600; white-space: pre; }

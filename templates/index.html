@@ -97,6 +97,21 @@
         above is fine, and so is staying within 2 nm of your own route where that already crosses class B.
         Your cruise altitude is not checked.</small>
       <p><label><input type="checkbox" id="show-grid"> Debug: show search points</label></p>
+
+      <h3>4. Weather</h3>
+      <p><label><input type="checkbox" id="use-weather"> Use forecast winds aloft</label></p>
+      <fieldset id="weather-fields" hidden disabled>
+        <div class="fields">
+          <label for="departure">Departure, local time</label>
+          <span><input type="datetime-local" id="departure" required></span>
+          <label for="cruise-kt">Cruise speed, true</label>
+          <span><input type="number" id="cruise-kt" min="40" max="600" step="any" required> kt</span>
+          <label for="glide-kt">Best glide speed, indicated</label>
+          <span><input type="number" id="glide-kt" min="20" max="300" step="any" required> kt</span>
+        </div>
+        <small id="departure-utc"></small>
+      </fieldset>
+
       <div class="row"><button type="submit" class="primary" id="glide-run" disabled>Calculate</button></div>
       <small id="glide-hint">Show a flight plan on the map first.</small>
     </form>
@@ -115,6 +130,7 @@
         <tbody></tbody>
       </table>
       <p><small id="glide-limit"></small></p>
+      <p id="wind-row" hidden><small id="wind-text"></small></p>
       <h3><label for="cruise-ft">Try a cruise altitude</label></h3>
       <div class="cruise">
         <input type="range" id="cruise-ft" step="100">
@@ -123,7 +139,7 @@
       <p><small><span class="tape short"></span> <span id="short-text"></span></small></p>
       <p><small><span class="tape"></span> <span id="tight-text"></span></small></p>
       <div class="row"><button type="button" id="cruise-reset">Back to the minimum</button></div>
-      <p class="caution">Assumes still air, level cruise at this altitude for the whole route, and no terrain
+      <p class="caution">Assumes <span id="assumed-wind">still air</span>, level cruise at this altitude for the whole route, and no terrain
         in the way. Check terrain, wind, and the climb and descent yourself.</p>
       <table>
         <thead><tr><th class="range">nm along</th><th>Landing field</th></tr></thead>
