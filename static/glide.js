@@ -1,19 +1,26 @@
 "use strict";
-// Aircraft step, safe-altitude calculation, and the glide ring that follows the cursor.
+// Aircraft and safe-path steps, the calculation, and the glide ring that follows the cursor.
 // Expects the Leaflet map as a global `map`. flightplan.js announces plans with "planchange".
 {
   const AIRCRAFT_KEY = "glide-planner-aircraft";
   const FIELD_COLOR = "#1a7f37";
   const FT_PER_NM = 1852 / 0.3048;
-  const HOVER_PX = 30; // how close the cursor must be to the route
+  const SAFE_COLOR = "#1d5fa8";
+  const HOVER_PX = 30; // how close the cursor must be to the path
   const $ = (id) => document.getElementById(id);
   const form = $("aircraft-form"), button = $("glide-run"), bar = $("glide-bar");
-  const inputs = { glide_ratio: $("glide-ratio"), landing_ft: $("landing-ft"), safety_percent: $("safety-percent") };
-  const unpaved = $("unpaved-ok");
+  const inputs = {
+    glide_ratio: $("glide-ratio"), landing_ft: $("landing-ft"), safety_percent: $("safety-percent"),
+    corridor_nm: $("corridor-nm"), corrections: $("corrections"), extra_percent: $("extra-percent"),
+  };
+  const unpaved = $("unpaved-ok"), showGrid = $("show-grid");
+  const pathLayer = L.layerGroup().addTo(map);
   const fieldLayer = L.layerGroup().addTo(map);
+  const gridLayer = L.layerGroup();
+  const gridCanvas = L.canvas(); // thousands of points are too many for SVG
 
   let plan = null;
-  let result = null;
+  let result = null; // the path the cursor follows: the safe one, or the nominal one if there is none
   let running = null; // AbortController of the calculation in progress
   const feet = (value) => Math.round(value).toLocaleString("en-US");
   const label = (airport) => airport.ident || airport.name || "Unnamed field";
@@ -25,14 +32,14 @@
   const preview = L.layerGroup([ring, glideLine, pathDot]);
   const previewText = document.createElement("span");
   pathDot.bindTooltip(previewText, { permanent: true, direction: "top", offset: [0, -8], className: "glide-tip" });
-  let pixels = null; // the route in pixels at the current zoom: { zoom, points }
+  let pixels = null; // the path in pixels at the current zoom: { zoom, points }
 
   function hidePreview() {
     preview.remove();
   }
 
-  // The closest place on the route: { i, t, px } is a fraction t along stretch i.
-  function nearestOnRoute(latlng) {
+  // The closest place on the path: { i, t, px } is a fraction t along stretch i.
+  function nearestOnPath(latlng) {
     const zoom = map.getZoom();
     if (!pixels || pixels.zoom !== zoom) {
       pixels = { zoom, points: result.samples.map(([lat, lon]) => map.project([lat, lon], zoom)) };
@@ -66,7 +73,7 @@
 
   function showPreview(event) {
     if (!result) return;
-    const { i, t, px } = nearestOnRoute(event.latlng);
+    const { i, t, px } = nearestOnPath(event.latlng);
     if (!(px <= HOVER_PX)) { hidePreview(); return; }
     const a = result.samples[i], b = result.samples[i + 1];
     const [lat, lon, along] = a.map((v, k) => v + t * (b[k] - v));
@@ -99,6 +106,8 @@
     pixels = null;
     hidePreview();
     fieldLayer.clearLayers();
+    pathLayer.clearLayers();
+    gridLayer.clearLayers();
     $("glide-result").hidden = true;
   }
 
@@ -108,8 +117,60 @@
       .filter(Boolean).join(", ");
   }
 
+  function drawSafePath(path) {
+    const line = (color, weight) => L.polyline(path.samples.map(([lat, lon]) => [lat, lon]),
+      { color, weight, opacity: 0.9, interactive: false }).addTo(pathLayer);
+    line("#fff", 8);
+    line(SAFE_COLOR, 4);
+    path.turns.forEach(([lat, lon], index) => {
+      const near = path.samples.find((s) => Math.abs(s[0] - lat) < 1e-6 && Math.abs((s[1] - lon) % 360) < 1e-6);
+      const tip = document.createElement("span");
+      tip.textContent = `Course correction ${index + 1}: ${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+      L.circleMarker([lat, near ? near[1] : lon], { radius: 6, color: SAFE_COLOR, weight: 3, fillColor: "#fff", fillOpacity: 1 })
+        .bindTooltip(tip, { direction: "top", offset: [0, -8] })
+        .addTo(pathLayer);
+    });
+  }
+
+  function drawGrid(nodes, middle) {
+    for (const [lat, lon] of nodes) {
+      L.circleMarker([lat, lon + 360 * Math.round((middle - lon) / 360)], {
+        renderer: gridCanvas, radius: 2, stroke: false, fillColor: "#111", fillOpacity: 0.7, interactive: false,
+      }).addTo(gridLayer);
+    }
+  }
+
+  function showComparison({ nominal, safe }) {
+    const rows = [
+      ["Minimum cruise altitude", (p) => `${feet(p.altitude_ft)} ft`],
+      ["Average lowest safe altitude", (p) => `${feet(p.average_ft)} ft`],
+      ["Distance", (p) => `${p.length_nm.toFixed(1)} nm`],
+      ["Course corrections", (p) => String(p.turns.length)],
+    ];
+    $("glide-compare").tBodies[0].replaceChildren(...rows.map(([name, value]) => {
+      const row = document.createElement("tr");
+      row.insertCell().textContent = name;
+      for (const path of [safe, nominal]) {
+        const cell = row.insertCell();
+        cell.className = "num";
+        cell.textContent = path ? value(path) : "–";
+      }
+      return row;
+    }));
+  }
+
   function showResult(data) {
-    result = data;
+    result = data.safe || data.nominal;
+    if (data.safe) drawSafePath(data.safe);
+    drawGrid(data.grid, result.samples[0][1]);
+    showComparison(data);
+    $("glide-which").textContent = data.safe ? " on the safe path" : " on the nominal path";
+    $("glide-notes").replaceChildren(...data.notes.map((text) => {
+      const item = document.createElement("li");
+      item.textContent = text;
+      return item;
+    }));
+    $("glide-notes").hidden = !data.notes.length;
     result.airports.forEach((airport, index) => {
       // Draw the field on the same copy of the world as the route.
       const lon = result.samples[result.assigned.indexOf(index)][1];
@@ -124,7 +185,7 @@
     $("glide-altitude").textContent = `${feet(result.altitude_ft)} ft MSL`;
     const { limit } = result;
     $("glide-limit").textContent =
-      `Set by the point ${limit.at_nm.toFixed(0)} nm along the route, where ` +
+      `Set by the point ${limit.at_nm.toFixed(0)} nm along the path, where ` +
       `${label(result.airports[limit.airport])} is ${limit.distance_nm.toFixed(1)} nm away. ` +
       `Uses a glide ratio of ${+result.safe_ratio.toFixed(2)}:1 after the safety factor.`;
     $("glide-fields").replaceChildren(...result.spans.map((span) => {
@@ -150,6 +211,9 @@
       : "Downloading the airport list…",
     route: (done, total) => `Checking landing fields, ${done} of ${total} stretches`,
     search: (done, total) => `Finding the lowest altitude, step ${done} of ${total}`,
+    grid: () => "Laying out the search points…",
+    edges: (done, total) => `Measuring possible legs, point ${done} of ${total}`,
+    path: () => "Searching for the safe path…",
   };
 
   function showProgress({ stage, done, total }) {
@@ -233,7 +297,8 @@
     else if (plan) calculate();
   });
   // Results must always match what is on screen, so any change discards them.
-  form.addEventListener("input", () => {
+  form.addEventListener("input", (event) => {
+    if (event.target === showGrid) return; // only changes what is drawn
     stop();
     clearResult();
     showError("");
@@ -243,6 +308,9 @@
         ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value])),
       }));
     } catch { /* storage may be blocked */ }
+  });
+  showGrid.addEventListener("change", () => {
+    if (showGrid.checked) gridLayer.addTo(map); else gridLayer.remove();
   });
   document.addEventListener("planchange", (event) => {
     plan = event.detail;

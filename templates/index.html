@@ -76,6 +76,19 @@
       </div>
       <p><label><input type="checkbox" id="unpaved-ok"> Allow grass and other unpaved strips</label></p>
       <small>The safety factor is taken off the glide ratio: 10:1 with 25% is planned as 7.5:1.</small>
+
+      <h3>3. Safe path</h3>
+      <div class="fields">
+        <label for="corridor-nm">Corridor each side of the route</label>
+        <span><input type="number" id="corridor-nm" min="2" max="50" step="any" value="10" required> nm</span>
+        <label for="corrections">Maximum course corrections</label>
+        <span><input type="number" id="corrections" min="0" max="10" step="1" value="3" required></span>
+        <label for="extra-percent">Maximum extra distance</label>
+        <span><input type="number" id="extra-percent" min="0" max="100" step="any" value="10" required> %</span>
+      </div>
+      <small>Extra distance is measured from the shortest path the corridor allows. Only the departure and
+        destination are fixed, so the safe path can skip your other waypoints.</small>
+      <p><label><input type="checkbox" id="show-grid"> Debug: show search points</label></p>
       <div class="row"><button type="submit" class="primary" id="glide-run" disabled>Calculate</button></div>
       <small id="glide-hint">Show a flight plan on the map first.</small>
     </form>
@@ -86,8 +99,13 @@
     <p id="glide-error" class="error" role="alert" hidden></p>
 
     <div id="glide-result" hidden>
-      <h3>Minimum cruise altitude</h3>
+      <h3>Minimum cruise altitude<span id="glide-which"></span></h3>
       <p id="glide-altitude" role="status"></p>
+      <ul id="glide-notes" class="notes"></ul>
+      <table id="glide-compare">
+        <thead><tr><th></th><th class="num safe-key">Safe</th><th class="num nominal-key">Nominal</th></tr></thead>
+        <tbody></tbody>
+      </table>
       <p><small id="glide-limit"></small></p>
       <p class="caution">Assumes still air, level cruise at this altitude for the whole route, and no terrain
         in the way. Check terrain, wind, and the climb and descent yourself.</p>
@@ -95,7 +113,7 @@
         <thead><tr><th class="range">nm along</th><th>Landing field</th></tr></thead>
         <tbody id="glide-fields"></tbody>
       </table>
-      <small>Move the cursor along the route to see the glide range and landing field at any point.</small>
+      <small>Move the cursor along the path to see the glide range and landing field at any point.</small>
     </div>
   </dialog>
 </div>

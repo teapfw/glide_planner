@@ -24,6 +24,7 @@ from flask import Flask, Response, jsonify, render_template, request
 import airports
 import flightplan
 import glide
+import roadmap
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
@@ -221,7 +222,7 @@ def fetch_airport_page(number: int) -> dict:
     raise LookupFailed("Could not download the airport list from OpenAIP. Try again in a moment.")
 
 
-def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft]:
+def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft, dict]:
     """Check a glide request. Raises GlideError with a message for the user."""
     def number(name: str, label: str, low: float, high: float) -> float:
         value = body.get(name)
@@ -237,6 +238,11 @@ def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft]:
         unpaved_ok=body.get("unpaved_ok") is True,
         safety_percent=number("safety_percent", "Safety factor", 0, 90),
     )
+    search = {
+        "width": number("corridor_nm", "Corridor width", 2, 50),
+        "corrections": int(number("corrections", "Maximum course corrections", 0, 10)),
+        "extra": number("extra_percent", "Maximum extra distance", 0, 100) / 100,
+    }
     try:
         points = [flightplan.Point("", float(lat), float(lon)) for lat, lon in body["points"]]
     except (KeyError, TypeError, ValueError):
@@ -244,14 +250,14 @@ def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft]:
     if (not 2 <= len(points) <= flightplan.MAX_TOKENS
             or not all(abs(p.lat) <= 90 and abs(p.lon) <= 180 for p in points)):
         raise glide.GlideError("Show a flight plan on the map first.")
-    return points, aircraft
+    return points, aircraft, search
 
 
 @app.post("/api/glide")
 def glide_options():
     """Stream one JSON object per line: progress, then either a result or an error."""
     try:
-        points, aircraft = read_glide_request(request.get_json(silent=True))
+        points, aircraft, search = read_glide_request(request.get_json(silent=True))
     except glide.GlideError as error:
         return jsonify(error=str(error)), 400
 
@@ -269,8 +275,24 @@ def glide_options():
             known = yield from relay(
                 airports.load(AIRPORT_CACHE, CACHE_SECONDS, fetch_airport_page, write_atomic), "airports"
             )
-            result = yield from relay(glide.calculate(points, known, aircraft))
-            yield json.dumps({"result": result}) + "\n"
+            # Either path can fail alone, for example when only the nominal one has a gap.
+            nominal = safe = None
+            grid, notes = [], []
+            try:
+                nominal = yield from relay(glide.calculate(points, known, aircraft))
+            except glide.GlideError as error:
+                notes.append(f"Nominal path: {error}")
+            try:
+                path, nodes = yield from relay(roadmap.plan(points, known, aircraft, **search))
+                grid = nodes.round(6).tolist()
+                safe = yield from relay(glide.calculate(path, known, aircraft))
+            except glide.GlideError as error:
+                notes.append(f"Safe path: {error}")
+            if not nominal and not safe:
+                raise glide.GlideError(" ".join(dict.fromkeys(note.split(": ", 1)[1] for note in notes)))
+            yield json.dumps(
+                {"result": {"nominal": nominal, "safe": safe, "grid": grid, "notes": notes}}
+            ) + "\n"
         except (glide.GlideError, LookupFailed) as error:
             yield json.dumps({"error": str(error)}) + "\n"
         except Exception:

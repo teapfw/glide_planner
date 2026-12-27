@@ -1,0 +1,167 @@
+"""Run with:  .venv\\Scripts\\python.exe -m unittest discover tests"""
+
+import itertools
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import roadmap
+from flightplan import EARTH_NM, Point, distance_nm, project, true_course
+from glide import FT_PER_NM, Aircraft, GlideError, unit_vectors
+from roadmap import AltitudeMap, Corridor, NoSafePath
+
+
+def finish(generator):
+    while True:
+        try:
+            next(generator)
+        except StopIteration as stop:
+            return stop.value
+
+
+def field(lat, lon, elev=0):
+    return {"ident": "X", "name": "X", "country": "", "lat": lat, "lon": lon, "elev_ft": elev,
+            "paved_ft": 5000, "unpaved_ft": 0, "private": False}
+
+
+def points(*places):
+    return [Point(str(i), *p) for i, p in enumerate(places)]
+
+
+PLANE = Aircraft(10, 2000, False, 0)
+BENT = points((47, 8), (47.4, 9), (47, 10))
+
+
+class Grid(unittest.TestCase):
+    def test_nodes_do_not_depend_on_the_corridor(self):
+        a = roadmap.grid_nodes(Corridor(BENT, 10))
+        b = roadmap.grid_nodes(Corridor(points((46.9, 8.3), (47.5, 9.4)), 14))
+        everywhere = {tuple(n) for n in roadmap.grid_nodes(Corridor(points((46, 7), (48.5, 11)), 50))}
+        self.assertGreater(len(set(map(tuple, a)) & set(map(tuple, b))), 100)  # exactly equal
+        shared = [n for n in map(tuple, a) if n in everywhere]
+        self.assertGreater(len(shared), 100)
+
+    def test_spacing_and_extent(self):
+        for route in (BENT, points((70, 20), (70.5, 24)), points((-10, 179.6), (-10.4, -179.6))):
+            corridor = Corridor(route, 10)
+            nodes = roadmap.grid_nodes(corridor)
+            vectors = unit_vectors(nodes[:, 0], nodes[:, 1])
+            gaps = np.linalg.norm(vectors[:, None] - vectors, axis=2) * EARTH_NM
+            np.fill_diagonal(gaps, np.inf)
+            self.assertGreater(gaps.min(), 1.9)
+            self.assertLess(np.median(gaps.min(axis=1)), 2.05)
+            self.assertLessEqual(corridor.locate(vectors)[0].max(), 10)
+            # One node per 4 square nm, over the length plus the rounded ends.
+            area = corridor.length * 20 + np.pi * 100
+            self.assertAlmostEqual(len(nodes) / (area / 4), 1, delta=.08)
+
+    def test_distance_from_route(self):
+        corridor = Corridor(points((0, 0), (0, 1)), 5)
+        distance, station = corridor.locate(unit_vectors([0.05, 0, 0], [0.5, 1.1, -.05]))
+        np.testing.assert_allclose(distance, [3, 6, 3], atol=.01)
+        np.testing.assert_allclose(station, [30, 60, 0], atol=.05)
+
+
+class Edges(unittest.TestCase):
+    def setUp(self):
+        rng = np.random.default_rng(5)
+        self.fields = [field(rng.uniform(46.5, 47.8), rng.uniform(7.5, 10.5), int(rng.integers(0, 3000)))
+                       for _ in range(15)]
+        self.corridor = Corridor(BENT, 10)
+        self.places = np.array([(47, 8), (47.1, 8.2), (47.35, 8.9), (47.3, 9.1), (47.1, 9.8), (47, 10)])
+        chart = AltitudeMap(self.corridor, self.fields, PLANE)
+        self.length, self.cost = finish(roadmap.build_edges(
+            unit_vectors(self.places[:, 0], self.places[:, 1]), self.corridor, chart))
+
+    def test_cost_is_the_integral_of_local_altitude(self):
+        checked = 0
+        for i, j in zip(*np.nonzero(np.isfinite(self.length))):
+            a, b = Point("", *self.places[i]), Point("", *self.places[j])
+            nm, course = distance_nm(a, b), true_course(a, b)
+            self.assertAlmostEqual(self.length[i, j], nm, 2)
+            along = np.linspace(0, nm, 400)
+            altitude = [min(f["elev_ft"] + distance_nm(Point("", *project(a.lat, a.lon, course, s)),
+                                                       Point("", f["lat"], f["lon"])) * FT_PER_NM / 10
+                            for f in self.fields) for s in along]
+            self.assertAlmostEqual(self.cost[i, j] / np.trapezoid(altitude, along), 1, delta=.01)
+            checked += 1
+        self.assertGreater(checked, 5)
+
+    def test_edges_run_forwards_and_stay_inside(self):
+        self.assertTrue(np.isinf(self.length[np.tril_indices(6)]).all())  # places are listed in route order
+        self.assertTrue(np.isfinite(self.length[0, 1]))
+        self.assertTrue(np.isinf(self.length[0, 5]))  # the straight line leaves the bent corridor
+
+    def test_directions_point_along_the_flight(self):
+        corridor = Corridor(points((0, 2), (0, 0)), 5)  # flown westwards
+        west = corridor.directions()[60]
+        self.assertGreater(west @ (corridor.vectors[70] - corridor.vectors[50]), 0)
+
+
+class Search(unittest.TestCase):
+    def test_against_every_possible_path(self):
+        rng = np.random.default_rng(11)
+        solved = 0
+        for trial in range(60):
+            n = 8
+            place = np.sort(rng.uniform(0, 10, n)), rng.uniform(0, 4, n)
+            length = np.full((n, n), np.inf)
+            for i, j in itertools.combinations(range(n), 2):
+                if rng.random() < .75:
+                    length[i, j] = np.hypot(place[0][i] - place[0][j], place[1][i] - place[1][j])
+            cost = length * rng.uniform(1, 10, (n, n))
+            corrections, extra = trial % 4, (0, .05, .3)[trial % 3]
+            paths = [(0, *middle, n - 1) for k in range(corrections + 1)
+                     for middle in itertools.combinations(range(1, n - 1), k)]
+            totals = [(sum(length[a, b] for a, b in zip(p, p[1:])), sum(cost[a, b] for a, b in zip(p, p[1:])))
+                      for p in paths]
+            shortest = min(t[0] for t in totals)
+            found = roadmap.focal_search(length, cost, corrections, extra)
+            if not np.isfinite(shortest):
+                self.assertIsNone(found)
+                continue
+            best = min(t[1] for t in totals if t[0] <= shortest * (1 + extra) + 1e-3)
+            self.assertLessEqual(len(found) - 2, corrections)
+            self.assertAlmostEqual(sum(cost[a, b] for a, b in zip(found, found[1:])), best, 6)
+            solved += 1
+        self.assertGreater(solved, 30)
+
+
+class WholePlan(unittest.TestCase):
+    ROUTE = points((0, 0), (0, 1))
+
+    def test_path_bends_towards_a_landing_field(self):
+        fields = [field(0, 0), field(0, 1), field(.12, .5)]
+        path, nodes = finish(roadmap.plan(self.ROUTE, fields, PLANE, 10, 3, .1))
+        self.assertGreater(max(p.lat for p in path), .05)
+        self.assertLessEqual(len(path) - 2, 3)
+        self.assertEqual((path[0].lat, path[0].lon, path[-1].lon), (0, 0, 1))
+        grid = {(round(a, 6), round(b, 6)) for a, b in nodes}
+        self.assertTrue(all((round(p.lat, 6), round(p.lon, 6)) in grid for p in path[1:-1]))
+        length = sum(distance_nm(a, b) for a, b in zip(path, path[1:]))
+        self.assertLessEqual(length, distance_nm(*self.ROUTE) * 1.1 + .01)
+        straight, _ = finish(roadmap.plan(self.ROUTE, fields, PLANE, 10, 0, .1))
+        self.assertEqual(len(straight), 2)
+
+    def test_across_the_antimeridian(self):
+        path, _ = finish(roadmap.plan(points((10, 179.5), (10, -179.5)), [field(10.1, 180)], PLANE, 8, 2, .1))
+        self.assertTrue(all(abs(p.lon) > 179 for p in path))
+
+    def test_refusals(self):
+        there_and_back = points((0, 0), (0, 1), (0, 0))
+        with self.assertRaisesRegex(NoSafePath, "round trip"):
+            finish(roadmap.plan(there_and_back, [field(0, 0)], PLANE, 10, 3, .1))
+        with self.assertRaisesRegex(NoSafePath, "too big"):
+            finish(roadmap.plan(points((0, 0), (0, 30)), [field(0, 0)], PLANE, 10, 3, .1))
+        with self.assertRaisesRegex(NoSafePath, "corrections"):
+            finish(roadmap.plan(points((0, 0), (1, .5), (0, 1)), [field(0, 0)], PLANE, 5, 0, .1))
+        with self.assertRaises(GlideError):
+            finish(roadmap.plan(self.ROUTE, [], PLANE, 10, 3, .1))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,8 +33,10 @@
 #plan .range { white-space: nowrap; font-variant-numeric: tabular-nums; }
 #plan .caution { padding: 8px 10px; background: #fff3cd; color: #533f03; }
 #plan #glide-altitude { margin: 0; font-size: 26px; font-weight: 700; color: #1a7f37; }
+#plan .safe-key { color: #1d5fa8; }
+#plan .nominal-key { color: #c2189b; }
 .glide-tip { font-weight: 600; white-space: pre; }
-#plan-warnings { margin: 8px 0; padding: 8px 10px 8px 26px; background: #fff3cd; color: #533f03; }
+#plan-warnings, #plan .notes { margin: 8px 0; padding: 8px 10px 8px 26px; background: #fff3cd; color: #533f03; }
 
 .plan-button {
   display: block; height: 30px; padding: 0 10px; border: 0; border-radius: 2px;

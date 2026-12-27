@@ -1,0 +1,364 @@
+"""Plan a "safe" path near the nominal route that spends little distance where a high
+altitude is needed to keep a landing field in gliding range.
+
+1. A corridor surrounds the nominal route.
+2. Its nodes come from one fixed worldwide grid, so a node never moves between runs.
+3. An edge joins two nodes if it runs forwards along the route and stays in the corridor.
+4. Focal search finds a path. The first cost is length. The second is the local minimum
+   cruise altitude integrated over distance. The state counts the course corrections used.
+
+"Local minimum altitude" is the lowest altitude at one point from which a suitable field can
+be reached: the least of (field elevation + distance / glide ratio) over all fields.
+"""
+
+import heapq
+import itertools
+import math
+import os
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+
+from flightplan import EARTH_NM, Point
+from glide import FT_PER_NM, Aircraft, GlideError, sample_route, unit_vectors, usable_fields
+
+GRID_NM = 2.0
+RASTER_NM = 0.5  # resolution of the altitude map that edges are integrated over
+EDGE_STEP_NM = 1.0
+OUTSIDE_NM = 0.75  # slack at the corridor's edge, just over the diagonal of a raster cell
+DIRECTION_NM = 50.0  # stretch of the nominal route that defines "forwards"
+MAX_NODES = 6500
+MAX_WORK = 1.0e9  # rough number of altitude look-ups, up to about a minute
+
+
+class NoSafePath(GlideError):
+    """No path could be planned, though the nominal route may still have an answer."""
+
+
+def angle_nm(cosine):
+    return np.arccos(np.clip(cosine, -1, 1)) * EARTH_NM
+
+
+class Corridor:
+    """Everything within `width` nm of the nominal route."""
+
+    def __init__(self, points: list[Point], width: float):
+        self.width = width
+        self.samples = np.array(sample_route(points))
+        self.vectors = unit_vectors(self.samples[:, 0], self.samples[:, 1])
+        self.stations = self.samples[:, 2]
+        self.length = self.stations[-1]
+        corners = unit_vectors([p.lat for p in points], [p.lon for p in points])
+        self.legs, start = [], 0.0
+        for a, b in zip(corners, corners[1:]):
+            angle = 2 * math.asin(min(1.0, np.linalg.norm(b - a) / 2))
+            if angle * EARTH_NM < 1e-6:
+                continue
+            normal = np.cross(a, b)
+            normal /= np.linalg.norm(normal)
+            self.legs.append((a, np.cross(normal, a), normal, angle, start))
+            start += angle * EARTH_NM
+
+    def locate(self, vectors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(nm from the route, nm along the route) for each unit vector."""
+        distance = np.full(len(vectors), np.inf)
+        station = np.zeros(len(vectors))
+        for a, ahead, normal, angle, start in self.legs:
+            along = np.clip(np.arctan2(vectors @ ahead, vectors @ a), 0, angle)
+            nearest = np.outer(np.cos(along), a) + np.outer(np.sin(along), ahead)
+            # From the chord, which stays accurate for points very close to the route.
+            chord = np.linalg.norm(vectors - nearest, axis=1)
+            nm = 2 * EARTH_NM * np.arcsin(np.minimum(1, chord / 2))
+            closer = nm < distance
+            distance[closer] = nm[closer]
+            station[closer] = start + along[closer] * EARTH_NM
+        return distance, station
+
+    def directions(self) -> np.ndarray:
+        """For each route sample, the main direction of the 50 nm around it, found by PCA."""
+        result = np.empty_like(self.vectors)
+        for i, station in enumerate(self.stations):
+            low, high = np.searchsorted(self.stations, [station - DIRECTION_NM / 2, station + DIRECTION_NM / 2])
+            window = self.vectors[low:max(high, low + 2)]
+            if len(window) < 2:
+                window = self.vectors[-2:]
+            centred = window - window.mean(axis=0)
+            axis = np.linalg.eigh(centred.T @ centred)[1][:, -1]
+            # PCA finds a line, not a heading: point it the way the route is flown.
+            result[i] = axis if axis @ (window[-1] - window[0]) >= 0 else -axis
+        return result
+
+
+def grid_nodes(corridor: Corridor) -> np.ndarray:
+    """(lat, lon) of the worldwide grid points in the corridor.
+
+    Rows are fixed parallels 2 nm apart. Each row is divided evenly into the whole number of
+    steps nearest to 2 nm, starting at 180 W. Neither depends on the route.
+    """
+    pad = (corridor.width + GRID_NM) / 60
+    lats, lons = corridor.samples[:, 0], corridor.samples[:, 1]
+    step = GRID_NM / 60
+    found = []
+    for row in range(math.floor((lats.min() - pad) / step), math.ceil((lats.max() + pad) / step) + 1):
+        lat = row * step
+        if abs(lat) > 90:
+            continue
+        columns = max(1, round(360 * math.cos(math.radians(lat)) / step))
+        lon_pad = pad / max(1e-6, math.cos(math.radians(min(90, abs(lat) + pad))))
+        first = math.floor((lons.min() - lon_pad + 180) * columns / 360)
+        last = math.ceil((lons.max() + lon_pad + 180) * columns / 360)
+        index = np.arange(first, min(last, first + columns - 1) + 1) % columns
+        found.append(np.stack([np.full(len(index), lat), index * 360 / columns - 180], axis=1))
+    nodes = np.concatenate(found)
+    distance, _ = corridor.locate(unit_vectors(nodes[:, 0], nodes[:, 1]))
+    return nodes[distance <= corridor.width]
+
+
+class AltitudeMap:
+    """Local minimum altitude and distance from the route, on a flat raster.
+
+    The projection is gnomonic, which turns every great circle into a straight line, so
+    points along an edge can be found by plain linear interpolation.
+    """
+
+    def __init__(self, corridor: Corridor, fields: list[dict], aircraft: Aircraft):
+        route = corridor.vectors
+        centre = route.mean(axis=0)
+        centre /= np.linalg.norm(centre)
+        if (route @ centre).min() < 0.8:
+            raise NoSafePath("The route is too long to plan a safe path for.")
+        ahead = route[-1] - route[0]
+        ahead -= (ahead @ centre) * centre
+        ahead /= np.linalg.norm(ahead)
+        self.basis = np.stack([ahead, np.cross(centre, ahead)])
+        self.centre = centre
+
+        flat = self.flatten(route)
+        margin = (corridor.width + 3) / (route @ centre).min() ** 2
+        self.origin = flat.min(axis=0) - margin
+        self.shape = np.ceil((flat.max(axis=0) + margin - self.origin) / RASTER_NM).astype(int) + 2
+        x, y = np.meshgrid(*(np.arange(n) * RASTER_NM for n in self.shape), indexing="ij")
+        x, y = (x.ravel() + self.origin[0]) / EARTH_NM, (y.ravel() + self.origin[1]) / EARTH_NM
+        cells = centre + np.outer(x, self.basis[0]) + np.outer(y, self.basis[1])
+        cells /= np.linalg.norm(cells, axis=1)[:, None]
+        distance, self.station = corridor.locate(cells)
+        inside = np.flatnonzero(distance <= corridor.width + OUTSIDE_NM)
+
+        # Infinite outside the corridor, so any edge that strays out gets an infinite cost.
+        self.altitude = np.full(len(cells), np.inf, np.float32)
+        self.altitude[inside] = local_altitudes(cells[inside], corridor, fields, aircraft)
+
+    def flatten(self, vectors: np.ndarray) -> np.ndarray:
+        return (vectors @ self.basis.T) / (vectors @ self.centre)[:, None] * EARTH_NM
+
+    def nearest_cell(self, flat: np.ndarray) -> np.ndarray:
+        cell = np.rint((flat - self.origin) / RASTER_NM).astype(int)
+        return cell[:, 0] * self.shape[1] + cell[:, 1]
+
+    def sample(self, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        """Bilinear altitude at each flat position, not finite outside the corridor."""
+        x, y = (x - self.origin[0]) / RASTER_NM, (y - self.origin[1]) / RASTER_NM
+        column, row = x.astype(np.int32), y.astype(np.int32)
+        fx, fy = (x - column).astype(np.float32), (y - row).astype(np.float32)
+        near = column * int(self.shape[1]) + row
+        far = near + int(self.shape[1])
+        a = self.altitude
+        low = a.take(near) * (1 - fy) + a.take(near + 1) * fy
+        high = a.take(far) * (1 - fy) + a.take(far + 1) * fy
+        return low * (1 - fx) + high * fx
+
+
+def local_altitudes(at: np.ndarray, corridor: Corridor, fields: list[dict], aircraft: Aircraft) -> np.ndarray:
+    """Lowest altitude in feet that keeps a field in reach, at each unit vector in the corridor."""
+    per_nm = FT_PER_NM / aircraft.safe_ratio
+    elevation = np.array([f["elev_ft"] for f in fields], float)
+    where = unit_vectors([f["lat"] for f in fields], [f["lon"] for f in fields])
+
+    # Drop fields too far away to be the best choice anywhere in the corridor.
+    closest = np.full(len(fields), np.inf)
+    highest = -np.inf
+    for block in np.array_split(corridor.vectors, max(1, len(corridor.vectors) // 50)):
+        nm = angle_nm(block @ where.T)
+        closest = np.minimum(closest, nm.min(axis=0))
+        highest = max(highest, (elevation + nm * per_nm).min(axis=1).max())
+    reach = corridor.width + 3
+    keep = closest <= (highest + reach * per_nm - elevation) / per_nm + reach
+    elevation, where = elevation[keep], where[keep]
+
+    rows = max(1, 4_000_000 // len(elevation))
+    return np.concatenate([
+        (elevation + angle_nm(at[i:i + rows] @ where.T) * per_nm).min(axis=1)
+        for i in range(0, len(at), rows)
+    ])
+
+
+def build_edges(vectors: np.ndarray, corridor: Corridor, chart: AltitudeMap):
+    """Generator that returns (length, cost) matrices, infinite where there is no edge.
+
+    Cost is the integral of local minimum altitude along the edge, in ft x nm: altitudes are
+    read at steps of at most 1 nm and taken to vary linearly in between.
+    """
+    count = len(vectors)
+    length = np.full((count, count), np.inf, np.float32)
+    cost = np.full((count, count), np.inf, np.float32)
+    flat = chart.flatten(vectors)
+    forwards = corridor.directions()
+
+    def edges_from(i: int) -> None:
+        middle = chart.nearest_cell((flat[i] + flat) / 2)
+        sample = np.minimum(np.searchsorted(corridor.stations, chart.station[middle]), len(forwards) - 1)
+        heading = np.einsum("ij,ij->i", vectors - vectors[i], forwards[sample])
+        ok = (heading > 1e-9) & np.isfinite(chart.altitude[middle])
+        ok[0] = False  # nothing returns to the departure
+        to = np.flatnonzero(ok)
+        if not len(to):
+            return
+        nm = 2 * EARTH_NM * np.arcsin(np.linalg.norm(vectors[to] - vectors[i], axis=1) / 2)
+        parts = np.maximum(1, np.ceil(nm / EDGE_STEP_NM - 1e-6)).astype(int)
+        first = np.concatenate([[0], np.cumsum(parts + 1)[:-1]])
+        step = np.arange(first[-1] + parts[-1] + 1) - np.repeat(first, parts + 1)
+        dx, dy = ((flat[to] - flat[i]) / parts[:, None]).T
+        with np.errstate(invalid="ignore"):  # infinity times zero, on the corridor's edge
+            read = chart.sample(flat[i, 0] + step * np.repeat(dx, parts + 1),
+                                flat[i, 1] + step * np.repeat(dy, parts + 1))
+            ends = (read[first] + read[first + parts]) / 2
+            total = nm * (np.add.reduceat(read, first, dtype=float) - ends) / parts
+        inside = np.isfinite(total)
+        length[i, to[inside]] = nm[inside]
+        cost[i, to[inside]] = total[inside]
+
+    # NumPy lets go of Python's lock while it works, so threads really do run side by side.
+    last = count - 1  # the destination, which nothing leaves
+    with ThreadPoolExecutor(min(6, max(1, (os.cpu_count() or 2) - 1))) as pool:
+        for start in range(0, last, 24):
+            stop = min(last, start + 24)
+            list(pool.map(edges_from, range(start, stop)))
+            yield "edges", stop, last
+    return length, cost
+
+
+def cost_to_go(weights: np.ndarray, corrections: int) -> np.ndarray:
+    """table[r][n]: least total weight from node n to the last node using at most r more nodes."""
+    table = [weights[:, -1].astype(float)]
+    table[0][-1] = 0
+    for _ in range(corrections):
+        table.append(np.minimum(table[-1], (weights + table[-1]).min(axis=1)))
+    return np.array(table)
+
+
+def price_of_distance(length: np.ndarray, cost: np.ndarray, corrections: int, limit: float):
+    """(price, cost_to_go table) giving the best lower bound on the cost of a path within limit.
+
+    For any price >= 0, a path of length <= limit costs at least its cost + price x (length - limit).
+    The bound is concave in the price, so it is maximised by golden-section search.
+    """
+    def bound(price):
+        priced = cost + np.float32(price) * length if price else cost  # 0 x infinity is not a number
+        table = cost_to_go(priced, corrections)
+        return table[corrections][0] - price * limit, price, table
+
+    best = bound(0.0)
+    low, high = 0.0, max(1.0, abs(best[0]) / limit) / 8
+    trial = bound(high)
+    while trial[0] > best[0] and high < 1e7:
+        low, best, high = best[1], trial, high * 4
+        trial = bound(high)
+    golden = (math.sqrt(5) - 1) / 2
+    a, b = bound(high - golden * (high - low)), bound(low + golden * (high - low))
+    for _ in range(9):
+        best = max(best, a, b, key=lambda t: t[0])
+        if a[0] >= b[0]:
+            high, b = b[1], a
+            a = bound(high - golden * (high - low))
+        else:
+            low, a = a[1], b
+            b = bound(low + golden * (high - low))
+    return max(best, a, b, key=lambda t: t[0])[1:]
+
+
+def focal_search(length: np.ndarray, cost: np.ndarray, corrections: int, extra: float) -> list[int] | None:
+    """Node indices of a path from the first node to the last, or None.
+
+    Among paths at most (1 + extra) times as long as the shortest, returns one of least cost.
+
+    A state is (node, corrections used). Both heuristics are exact distances-to-go through the
+    graph, so they are admissible, and the lowest f = g + h in OPEN always equals the shortest
+    length. FOCAL, the states with f within (1 + extra) of that, therefore has a fixed limit
+    and one heap ordered by the second cost is enough.
+    """
+    goal = len(length) - 1
+    length_left, cost_left = cost_to_go(length, corrections), cost_to_go(cost, corrections)
+    shortest = length_left[corrections][0]
+    if not np.isfinite(shortest):
+        return None
+    limit = shortest * (1 + extra) + 1e-3
+    price, priced_left = price_of_distance(length, cost, corrections, limit)
+
+    def estimate(nm, so_far, left, node):
+        """Least possible final cost, also counting what the remaining distance allows."""
+        return np.maximum(so_far + cost_left[left][node],
+                          so_far + priced_left[left][node] + price * (nm - limit))
+
+    # A longer way to a node may be the cheaper one, so keep every label that is not beaten on
+    # length, cost and corrections at once.
+    kept: list[list[tuple[float, float, int]]] = [[] for _ in range(goal + 1)]
+    serial = itertools.count()  # settles ties before the parents are compared
+    heap = [(0.0, 0.0, 0.0, 0, 0, next(serial), None)]  # estimate, nm, cost, used, node, serial, parent
+    while heap:
+        label = heapq.heappop(heap)
+        _, nm, so_far, used, node, _, _ = label
+        if node == goal:
+            path = []
+            while label:
+                path.append(label[4])
+                label = label[6]
+            return path[::-1]
+        if any(a <= nm and b <= so_far and c <= used for a, b, c in kept[node]):
+            continue
+        kept[node].append((nm, so_far, used))
+        # From here the goal can always be next; anything else uses up a correction.
+        left = corrections - used - 1
+        if left < 0:
+            to = np.array([goal])
+        else:
+            to = np.arange(goal + 1)
+        next_nm = nm + length[node, to].astype(float)
+        fits = next_nm + length_left[max(left, 0)][to] <= limit
+        to, next_nm = to[fits], next_nm[fits]
+        next_cost = so_far + cost[node, to].astype(float)
+        likely = estimate(next_nm, next_cost, max(left, 0), to)
+        for item in zip(likely.tolist(), next_nm.tolist(), next_cost.tolist(), to.tolist()):
+            heapq.heappush(heap, (*item[:3], used + (item[3] != goal), item[3], next(serial), label))
+    return None
+
+
+def plan(points: list[Point], airports: list[dict], aircraft: Aircraft,
+         width: float, corrections: int, extra: float):
+    """Generator that returns (points of the safe path, grid nodes), yielding progress."""
+    fields = usable_fields(airports, aircraft)
+    corridor = Corridor(points, width)
+    if np.linalg.norm(corridor.vectors[-1] - corridor.vectors[0]) * EARTH_NM < GRID_NM:
+        raise NoSafePath("A safe path needs a destination away from the departure. "
+                         "Split a round trip into separate plans.")
+    yield "grid", 0, 1
+    expected = (corridor.length * 2 * width + math.pi * width ** 2) / GRID_NM ** 2  # with rounded ends
+    if expected > MAX_NODES or expected ** 2 * corridor.length / 6 > MAX_WORK:
+        raise NoSafePath("The corridor is too big to search for a safe path. "
+                         "Make it narrower, or split the route into shorter plans.")
+    nodes = grid_nodes(corridor)
+    chart = AltitudeMap(corridor, fields, aircraft)
+    yield "grid", 1, 1
+
+    ends = corridor.samples[[0, -1], :2]
+    places = np.concatenate([ends[:1], nodes, ends[1:]])
+    length, cost = yield from build_edges(unit_vectors(places[:, 0], places[:, 1]), corridor, chart)
+    yield "path", 0, 1
+    path = focal_search(length, cost, corrections, extra)
+    if path is None:
+        raise NoSafePath("No safe path fits inside the corridor with that many course corrections. "
+                         "Allow more corrections or a wider corridor.")
+    yield "path", 1, 1
+    names = [points[0].ident, *(f"Turn {i}" for i in range(1, len(path) - 1)), points[-1].ident]
+    route = [Point(name, float(places[n][0]), float((places[n][1] + 180) % 360 - 180))
+             for name, n in zip(names, path)]
+    return route, nodes

@@ -73,13 +73,19 @@ def unit_vectors(lat, lon) -> np.ndarray:
     return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=-1)
 
 
-def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft):
-    """Generator that returns the result, yielding (stage, done, total) as it goes."""
-    samples = sample_route(points)
+def usable_fields(airports: list[dict], aircraft: Aircraft) -> list[dict]:
+    """The airports this aircraft can land at, from lowest to highest."""
     fields = sorted((a for a in airports if aircraft.runway(a)[0] >= aircraft.landing_ft),
                     key=lambda a: a["elev_ft"])
     if not fields:
         raise GlideError("No airport in OpenAIP meets these landing requirements.")
+    return fields
+
+
+def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft):
+    """Generator that returns the result, yielding (stage, done, total) as it goes."""
+    samples = sample_route(points)
+    fields = usable_fields(airports, aircraft)
     elevations = np.array([a["elev_ft"] for a in fields], float)
     where = unit_vectors([a["lat"] for a in fields], [a["lon"] for a in fields])
     route = unit_vectors([s[0] for s in samples], [s[1] for s in samples])
@@ -89,7 +95,13 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft):
     # low to high, so those are the ones no closer than some field before them.
     stretches = len(samples) - 1
     options, starts, count = [], [], 0
+    per_nm = FT_PER_NM / aircraft.safe_ratio
+
+    def local_altitude(cosines):
+        return float((elevations + np.arccos(np.clip(cosines, -1, 1)) * EARTH_NM * per_nm).min())
+
     before = where @ route[0]  # cosine of the angle to each field: larger is closer
+    local = [local_altitude(before)]
     for i in range(stretches):
         after = where @ route[i + 1]
         closeness = np.minimum(before, after)  # from whichever end is further away
@@ -98,12 +110,13 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft):
         options.append((keep, np.arccos(np.clip(closeness[keep], -1, 1)) * EARTH_NM))
         starts.append(count)
         count += len(keep)
+        local.append(local_altitude(after))
         before = after
         if i % 25 == 0 or i == stretches - 1:
             yield "route", i + 1, stretches
     field = np.concatenate([o[0] for o in options])
     distance = np.concatenate([o[1] for o in options])
-    needed = elevations[field] + distance * FT_PER_NM / aircraft.safe_ratio
+    needed = elevations[field] + distance * per_nm
     order = np.arange(count)
 
     def nearest_reachable(altitude: float) -> np.ndarray:
@@ -154,6 +167,10 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft):
         "altitude_ft": high,
         "safe_ratio": aircraft.safe_ratio,
         "samples": samples,
+        "turns": [(p.lat, p.lon) for p in points[1:-1]],
+        "length_nm": samples[-1][2],
+        # Mean over distance of the lowest safe altitude at each point.
+        "average_ft": float(np.trapezoid(local, [s[2] for s in samples]) / samples[-1][2]),
         "assigned": assigned,  # index into airports for each stretch between two samples
         "airports": landing,
         "spans": spans,
