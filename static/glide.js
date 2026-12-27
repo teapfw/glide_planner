@@ -6,7 +6,7 @@
   const FIELD_COLOR = "#1a7f37";
   const FT_PER_NM = 1852 / 0.3048;
   const SAFE_COLOR = "#1d5fa8";
-  const TAPE_DARK = "#111", TAPE_YELLOW = "#ffd60a";
+  const TAPE_DARK = "#b08d57", TAPE_LIGHT = "#f7e7bd";
   const TAPE_PX = 12, STRIPE_PX = 6; // width of the tape, and of each stripe on it
   const HOVER_PX = 30; // how close the cursor must be to the path
   const $ = (id) => document.getElementById(id);
@@ -203,8 +203,8 @@
     line("#fff", 8);
     line(SAFE_COLOR, 4);
     const parts = path.peaks.spans.map(([from, to]) => slicePath(path, from, to));
-    for (const [color, weight] of [[TAPE_DARK, TAPE_PX + 3], [TAPE_YELLOW, TAPE_PX]]) {
-      L.polyline(parts, { color, weight, opacity: 1, lineCap: "butt", smoothFactor: 0, interactive: false }).addTo(pathLayer);
+    for (const [color, weight] of [[TAPE_DARK, TAPE_PX + 3], [TAPE_LIGHT, TAPE_PX]]) {
+      L.polyline(parts, { color, weight, opacity: 1, lineCap: "round", smoothFactor: 0, interactive: false }).addTo(pathLayer);
     }
     const stripes = L.polygon([], { stroke: false, fillColor: TAPE_DARK, fillOpacity: 1, smoothFactor: 0, interactive: false })
       .addTo(pathLayer);

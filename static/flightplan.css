@@ -35,8 +35,8 @@
 #plan #glide-altitude { margin: 0; font-size: 26px; font-weight: 700; color: #1a7f37; }
 #plan .tape {
   display: inline-block; width: 34px; height: 12px; margin-right: 4px; vertical-align: middle;
-  border: solid #111; border-width: 1.5px 0; box-sizing: border-box;
-  background: repeating-linear-gradient(45deg, #111 0 4px, #ffd60a 4px 8px);
+  border: 1.5px solid #b08d57; border-radius: 6px; box-sizing: border-box;
+  background: repeating-linear-gradient(45deg, #b08d57 0 4px, #f7e7bd 4px 8px);
 }
 #plan .safe-key { color: #1d5fa8; }
 #plan .nominal-key { color: #c2189b; }
