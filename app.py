@@ -222,27 +222,17 @@ def fetch_airport_page(number: int) -> dict:
     raise LookupFailed("Could not download the airport list from OpenAIP. Try again in a moment.")
 
 
-def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft, dict]:
-    """Check a glide request. Raises GlideError with a message for the user."""
-    def number(name: str, label: str, low: float, high: float) -> float:
-        value = body.get(name)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
-            raise glide.GlideError(f"{label} must be between {low:g} and {high:g}.")
-        return float(value)
+def read_number(body: dict, name: str, label: str, low: float, high: float) -> float:
+    value = body.get(name)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        raise glide.GlideError(f"{label} must be between {low:g} and {high:g}.")
+    return float(value)
 
+
+def read_route(body) -> tuple[list[flightplan.Point], float]:
+    """The waypoints and corridor width in a request. Raises GlideError with a message for the user."""
     if not isinstance(body, dict):
         raise glide.GlideError("The request could not be read.")
-    aircraft = glide.Aircraft(
-        glide_ratio=number("glide_ratio", "Glide ratio", 1, 100),
-        landing_ft=number("landing_ft", "Minimum landing distance", 1, 20000),
-        unpaved_ok=body.get("unpaved_ok") is True,
-        safety_percent=number("safety_percent", "Safety factor", 0, 90),
-    )
-    search = {
-        "width": number("corridor_nm", "Corridor width", 2, 50),
-        "corrections": int(number("corrections", "Maximum course corrections", 0, 10)),
-        "extra": number("extra_percent", "Maximum extra distance", 0, 100) / 100,
-    }
     try:
         points = [flightplan.Point(f"waypoint {i}", float(lat), float(lon))
                   for i, (lat, lon) in enumerate(body["points"], 1)]
@@ -251,7 +241,37 @@ def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft, di
     if (not 2 <= len(points) <= flightplan.MAX_TOKENS
             or not all(abs(p.lat) <= 90 and abs(p.lon) <= 180 for p in points)):
         raise glide.GlideError("Show a flight plan on the map first.")
+    return points, read_number(body, "corridor_nm", "Corridor width", 2, 50)
+
+
+def read_glide_request(body) -> tuple[list[flightplan.Point], glide.Aircraft, dict]:
+    """Check a glide request. Raises GlideError with a message for the user."""
+    points, width = read_route(body)
+
+    def number(*limits) -> float:
+        return read_number(body, *limits)
+
+    aircraft = glide.Aircraft(
+        glide_ratio=number("glide_ratio", "Glide ratio", 1, 100),
+        landing_ft=number("landing_ft", "Minimum landing distance", 1, 20000),
+        unpaved_ok=body.get("unpaved_ok") is True,
+        safety_percent=number("safety_percent", "Safety factor", 0, 90),
+    )
+    search = {
+        "width": width,
+        "corrections": int(number("corrections", "Maximum course corrections", 0, 10)),
+        "extra": number("extra_percent", "Maximum extra distance", 0, 100) / 100,
+    }
     return points, aircraft, search
+
+
+@app.post("/api/corridor")
+def corridor_shape():
+    """The corridor's shape on the map, for the route and width in the dialog."""
+    try:
+        return jsonify(roadmap.corridor_shape(*read_route(request.get_json(silent=True))))
+    except glide.GlideError as error:
+        return jsonify(error=str(error)), 400
 
 
 @app.post("/api/glide")

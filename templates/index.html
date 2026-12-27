@@ -86,7 +86,8 @@
         <label for="extra-percent">Extra distance per leg, at most</label>
         <span><input type="number" id="extra-percent" min="0" max="100" step="any" value="10" required> %</span>
       </div>
-      <small>Each leg is planned by itself, so the safe path passes through all your waypoints.</small>
+      <small>Each leg is planned by itself, so the safe path passes through all your waypoints.
+        The dashed blue outline on the map shows the corridor it must stay in.</small>
       <p><label><input type="checkbox" id="show-grid"> Debug: show search points</label></p>
       <div class="row"><button type="submit" class="primary" id="glide-run" disabled>Calculate</button></div>
       <small id="glide-hint">Show a flight plan on the map first.</small>

@@ -91,6 +91,44 @@ class Corridor:
         return result
 
 
+def corridor_shape(points: list[Point], width: float) -> dict:
+    """The corridor around a route, for drawing.
+
+    "areas" has one closed ring of (lat, lon) per leg, all wound the same way. "outline" has
+    the lines around their union, leaving out the parts of a ring that lie inside another leg.
+    """
+    corridor = Corridor(points, width)
+    out, across = math.cos(width / EARTH_NM), math.sin(width / EARTH_NM)
+    half_turn = np.linspace(0, math.pi, 49)[:, None]
+    areas, outline, lon = [], [], points[0].lon
+    for start, ahead, normal, angle, _ in corridor.legs:
+        steps = min(2000, max(1, math.ceil(angle * EARTH_NM / RASTER_NM)))
+        t = np.linspace(0, angle, steps + 1)[:, None]
+        middle = np.cos(t) * start + np.sin(t) * ahead
+        end = middle[-1]
+        end_ahead = np.cross(normal, end)
+        ring = np.concatenate([
+            out * middle - across * normal,
+            out * end + across * (np.sin(half_turn) * end_ahead - np.cos(half_turn) * normal),
+            out * middle[::-1] + across * normal,
+            out * start + across * (np.cos(half_turn) * normal - np.sin(half_turn) * ahead),
+        ])
+        lats = np.degrees(np.arcsin(np.clip(ring[:, 2], -1, 1)))
+        lons = np.degrees(np.arctan2(ring[:, 1], ring[:, 0]))
+        # Continuous over the antimeridian, and on the same copy of the world as the route.
+        lons = np.unwrap(np.concatenate([[lon], lons]), period=360)[1:]
+        places = np.stack([lats, lons], axis=1).round(6)
+        areas.append(places.tolist())
+
+        hidden = corridor.locate(ring)[0] < width - 1e-3
+        visible = np.flatnonzero(~hidden)
+        for run in np.split(visible, np.flatnonzero(np.diff(visible) > 1) + 1):
+            if len(run) > 1:
+                outline.append(places[run].tolist())
+        lon += (math.degrees(math.atan2(end[1], end[0])) - lon + 180) % 360 - 180
+    return {"areas": areas, "outline": outline}
+
+
 def grid_nodes(corridor: Corridor) -> np.ndarray:
     """(lat, lon) of the worldwide grid points in the corridor.
 

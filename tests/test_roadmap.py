@@ -67,6 +67,28 @@ class Grid(unittest.TestCase):
         np.testing.assert_allclose(station, [30, 60, 0], atol=.05)
 
 
+class Shape(unittest.TestCase):
+    def test_outline_is_the_edge_of_the_corridor(self):
+        for route in (BENT, points((47, 8), (47.4, 9), (47, 8.2)), points((10, 179.5), (10.3, -179.5), (10, -178.6))):
+            shape = roadmap.corridor_shape(route, 10)
+            corridor = Corridor(route, 10)
+            self.assertEqual(len(shape["areas"]), 2)
+            edge = np.array([p for line in shape["outline"] for p in line])
+            distance, _ = corridor.locate(unit_vectors(edge[:, 0], edge[:, 1]))
+            np.testing.assert_allclose(distance, 10, atol=.01)
+            for ring in map(np.array, shape["areas"]):
+                self.assertLessEqual(corridor.locate(unit_vectors(ring[:, 0], ring[:, 1]))[0].max(), 10.01)
+                self.assertLess(np.abs(np.diff(ring, axis=0)).max(), .5)  # continuous
+            self.assertLess(np.ptp(edge[:, 1]), 3)  # all on one copy of the world
+
+    def test_rings_are_wound_the_same_way(self):
+        signs = set()
+        for ring in map(np.array, roadmap.corridor_shape(points((47, 8), (47.4, 9), (47, 8.2)), 10)["areas"]):
+            y, x = ring.T - ring.mean(axis=0)[:, None]
+            signs.add(np.sign(np.sum(x * np.roll(y, -1) - y * np.roll(x, -1))))
+        self.assertEqual(len(signs), 1)
+
+
 class Edges(unittest.TestCase):
     def setUp(self):
         rng = np.random.default_rng(5)

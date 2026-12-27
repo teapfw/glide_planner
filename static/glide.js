@@ -14,6 +14,7 @@
     corridor_nm: $("corridor-nm"), corrections: $("corrections"), extra_percent: $("extra-percent"),
   };
   const unpaved = $("unpaved-ok"), showGrid = $("show-grid");
+  const corridorLayer = L.layerGroup().addTo(map);
   const pathLayer = L.layerGroup().addTo(map);
   const fieldLayer = L.layerGroup().addTo(map);
   const gridLayer = L.layerGroup();
@@ -24,6 +25,37 @@
   let running = null; // AbortController of the calculation in progress
   const feet = (value) => Math.round(value).toLocaleString("en-US");
   const label = (airport) => airport.ident || airport.name || "Unnamed field";
+
+  // --- Corridor ---
+  let corridorRequest = null;
+  async function drawCorridor() {
+    corridorRequest?.abort();
+    const width = inputs.corridor_nm;
+    if (!plan || !width.checkValidity()) { corridorLayer.clearLayers(); return; }
+    const controller = corridorRequest = new AbortController();
+    try {
+      const response = await fetch("/api/corridor", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({ points: plan.waypoints.map((w) => [w.lat, w.lon]), corridor_nm: width.valueAsNumber }),
+      });
+      if (!response.ok) throw new Error("The corridor could not be drawn.");
+      const { areas, outline } = await response.json();
+      if (controller !== corridorRequest) return;
+      corridorLayer.clearLayers();
+      // One shape for all legs, so that overlaps at the waypoints are not shaded twice.
+      const fill = L.polygon(areas.map((ring) => [ring]), {
+        stroke: false, fillColor: SAFE_COLOR, fillOpacity: 0.12, fillRule: "nonzero", interactive: false,
+      }).addTo(corridorLayer);
+      const edge = L.polyline(outline, { color: SAFE_COLOR, weight: 2, opacity: 0.8, dashArray: "8 6", interactive: false })
+        .addTo(corridorLayer);
+      edge.bringToBack(); // under the route and markers
+      fill.bringToBack();
+    } catch {
+      if (controller === corridorRequest) corridorLayer.clearLayers(); // never show an outdated corridor
+    }
+  }
 
   // --- Cursor preview ---
   const pathDot = L.circleMarker([0, 0], { radius: 6, color: "#fff", weight: 2, fillColor: "#111", fillOpacity: 1, interactive: false });
@@ -297,6 +329,7 @@
   // Results must always match what is on screen, so any change discards them.
   form.addEventListener("input", (event) => {
     if (event.target === showGrid) return; // only changes what is drawn
+    if (event.target === inputs.corridor_nm) drawCorridor();
     stop();
     clearResult();
     showError("");
@@ -316,6 +349,7 @@
     clearResult();
     showError("");
     $("glide-hint").hidden = Boolean(plan);
+    drawCorridor();
   });
 
   try {
