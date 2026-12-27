@@ -6,7 +6,8 @@
   const FIELD_COLOR = "#1a7f37";
   const FT_PER_NM = 1852 / 0.3048;
   const SAFE_COLOR = "#1d5fa8";
-  const PEAK_COLOR = "#c2410c";
+  const TAPE_DARK = "#111", TAPE_YELLOW = "#ffd60a";
+  const TAPE_PX = 12, STRIPE_PX = 6; // width of the tape, and of each stripe on it
   const HOVER_PX = 30; // how close the cursor must be to the path
   const $ = (id) => document.getElementById(id);
   const form = $("aircraft-form"), button = $("glide-run"), bar = $("glide-bar");
@@ -22,6 +23,7 @@
   const gridCanvas = L.canvas(); // thousands of points are too many for SVG
 
   let plan = null;
+  let tape = null; // the marked parts of the safe path: { parts, stripes }
   let result = null; // the path the cursor follows: the safe one, or the nominal one if there is none
   let running = null; // AbortController of the calculation in progress
   const feet = (value) => Math.round(value).toLocaleString("en-US");
@@ -137,6 +139,7 @@
   function clearResult() {
     result = null;
     pixels = null;
+    tape = null;
     hidePreview();
     fieldLayer.clearLayers();
     pathLayer.clearLayers();
@@ -160,17 +163,53 @@
     return [at(from), ...samples.filter((s) => s[2] > from && s[2] < to).map(([lat, lon]) => [lat, lon]), at(to)];
   }
 
+  // The diagonal stripes on the tape. They have a fixed size on screen, so they are made again
+  // whenever the map moves, and only where they can be seen.
+  function drawStripes() {
+    if (!tape) return;
+    const zoom = map.getZoom(), half = TAPE_PX / 2;
+    const view = map.getPixelBounds(), pad = L.point(200, 200);
+    const visible = L.bounds(view.min.subtract(pad), view.max.add(pad));
+    const stripes = [];
+    for (const part of tape.parts) {
+      const points = part.map((place) => map.project(place, zoom));
+      const along = [0];
+      for (let i = 1; i < points.length; i++) along.push(along[i - 1] + points[i].distanceTo(points[i - 1]));
+      const length = along[along.length - 1];
+      let i = 1;
+      // The place `distance` along the tape and `side` pixels to the side of its middle.
+      const corner = (distance, side) => {
+        const d = Math.min(length, Math.max(0, distance));
+        while (i < points.length - 1 && along[i] < d) i++;
+        while (i > 1 && along[i - 1] > d) i--;
+        const a = points[i - 1], b = points[i], size = along[i] - along[i - 1] || 1;
+        const x = (b.x - a.x) / size, y = (b.y - a.y) / size, t = d - along[i - 1];
+        return L.point(a.x + x * t - y * side, a.y + y * t + x * side);
+      };
+      for (let start = -half; start < length + half; start += 2 * STRIPE_PX) {
+        const first = corner(start - half, -half);
+        if (!visible.contains(first)) continue;
+        stripes.push([[first, corner(start - half + STRIPE_PX, -half),
+          corner(start + half + STRIPE_PX, half), corner(start + half, half)].map((p) => map.unproject(p, zoom))]);
+      }
+    }
+    tape.stripes.setLatLngs(stripes);
+  }
+  map.on("moveend", drawStripes); // also fires after zooming
+
   function drawSafePath(path) {
     const line = (color, weight) => L.polyline(path.samples.map(([lat, lon]) => [lat, lon]),
       { color, weight, opacity: 0.9, interactive: false }).addTo(pathLayer);
     line("#fff", 8);
     line(SAFE_COLOR, 4);
-    // A wide line with very short dashes looks like hash marks across the path.
-    for (const [from, to] of path.peaks.spans) {
-      L.polyline(slicePath(path, from, to), {
-        color: PEAK_COLOR, weight: 16, dashArray: "2.5 5", lineCap: "butt", smoothFactor: 0, noClip: true, interactive: false,
-      }).addTo(pathLayer);
+    const parts = path.peaks.spans.map(([from, to]) => slicePath(path, from, to));
+    for (const [color, weight] of [[TAPE_DARK, TAPE_PX + 3], [TAPE_YELLOW, TAPE_PX]]) {
+      L.polyline(parts, { color, weight, opacity: 1, lineCap: "butt", smoothFactor: 0, interactive: false }).addTo(pathLayer);
     }
+    const stripes = L.polygon([], { stroke: false, fillColor: TAPE_DARK, fillOpacity: 1, smoothFactor: 0, interactive: false })
+      .addTo(pathLayer);
+    tape = { parts, stripes };
+    drawStripes();
     path.turns.forEach(([lat, lon], index) => {
       const near = path.samples.find((s) => Math.abs(s[0] - lat) < 1e-6 && Math.abs((s[1] - lon) % 360) < 1e-6);
       const tip = document.createElement("span");
