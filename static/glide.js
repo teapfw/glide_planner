@@ -367,11 +367,9 @@
   }
 
   // Share of the flying time on a path with no landing field in reach at a cruise altitude.
-  // Without wind the speed is constant, so distance stands in for time.
   function timeWithout(path, ft) {
     if (!path) return "–";
-    const { samples, wind } = path;
-    const clock = wind ? wind.elapsed : samples.map((sample) => sample[2]);
+    const { samples, clock } = path;
     const at = (nm) => {
       const i = Math.max(1, samples.findIndex((sample) => sample[2] >= nm - 1e-9));
       const from = samples[i - 1][2], span = samples[i][2] - from;
@@ -381,7 +379,7 @@
       .reduce((sum, { from, to }) => sum + at(to) - at(from), 0);
     const percent = 100 * without / clock[clock.length - 1];
     const text = percent > 0 && percent < 0.1 ? "<0.1%" : `${percent.toFixed(percent ? 1 : 0)}%`;
-    return wind && without ? `${text} (${without < 1 ? "<1" : without.toFixed(0)} min)` : text;
+    return without ? `${text} (${without < 1 ? "<1" : without.toFixed(0)} min)` : text;
   }
 
   function drawTape(spots) {
@@ -472,7 +470,7 @@
       [`Time without a landing field at ${feet(result.altitude_ft)} ft`, (p) => timeWithout(p, result.altitude_ft)],
       ["Average altitude needed", (p) => `${feet(p.average_ft)} ft`],
       ["Distance", (p) => `${p.length_nm.toFixed(1)} nm`],
-      ...((safe || nominal).wind ? [["Time en route", (p) => duration(p.wind.minutes)]] : []),
+      ["Time en route", (p) => duration(Math.round(p.clock.at(-1)))],
       ["Added course corrections", (p) => String(p.turns.length)],
     ];
     $("glide-compare").tBodies[0].replaceChildren(...rows.map(([name, value]) => {
@@ -487,7 +485,7 @@
     }));
   }
 
-  // What the safe path costs. Without weather there is no cruise speed, so only distance is known.
+  // What the safe path costs.
   function showAdded({ nominal, safe }) {
     const callout = $("added-time");
     callout.hidden = !(safe && nominal);
@@ -496,20 +494,17 @@
       const text = Math.abs(value).toFixed(digits);
       return `${+text === 0 ? "" : value < 0 ? "−" : "+"}${text}`;
     };
-    const nm = safe.length_nm - nominal.length_nm;
-    const distance = `${signed(nm, 1)} nm`, percent = (part, whole) => `${signed(100 * part / whole, 1)}%`;
+    const total = nominal.clock.at(-1), minutes = safe.clock.at(-1) - total;
     const [big, small] = callout.children;
-    if (safe.wind) {
-      const total = nominal.wind.elapsed.at(-1), minutes = safe.wind.elapsed.at(-1) - total;
-      big.textContent = `${signed(minutes, 0)} min flight time`;
-      small.textContent = `(${percent(minutes, total)}, ${distance}) compared with the nominal path`;
-    } else {
-      big.textContent = `${percent(nm, nominal.length_nm)} flight time`;
-      small.textContent = `(${distance}) compared with the nominal path. Turn on weather to see minutes.`;
-    }
+    big.textContent = `${signed(minutes, 0)} min (${signed(100 * minutes / total, 1)}%) flight time`;
+    small.textContent = `${signed(safe.length_nm - nominal.length_nm, 1)} nm compared with the nominal path`;
   }
 
-  function showResult(data) {
+  function showResult(data, cruiseKt) {
+    // Minutes since departure at each sample. Without wind the ground speed is the cruise speed.
+    for (const path of [data.safe, data.nominal]) {
+      if (path) path.clock = path.wind ? path.wind.elapsed : path.samples.map((sample) => 60 * sample[2] / cruiseKt);
+    }
     paths = data;
     result = data.safe || data.nominal;
     if (data.safe) drawSafePath(data.safe);
@@ -604,7 +599,7 @@
   }
 
   async function calculate() {
-    const controller = new AbortController();
+    const controller = new AbortController(), cruiseKt = speeds.cruise_kt.valueAsNumber;
     clearResult();
     showError("");
     setRunning(controller);
@@ -621,7 +616,7 @@
           avoid_class_b: avoidB.checked,
           weather: useWeather.checked ? {
             departure: new Date(departure.value).toISOString(),
-            cruise_kt: speeds.cruise_kt.valueAsNumber, glide_kt: speeds.glide_kt.valueAsNumber,
+            cruise_kt: cruiseKt, glide_kt: speeds.glide_kt.valueAsNumber,
           } : null,
           ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.valueAsNumber])),
         }),
@@ -637,7 +632,7 @@
       if (controller !== running) return;
       if (!outcome) throw new Error("The calculation stopped before it finished. Try again.");
       if (outcome.error) throw new Error(outcome.error);
-      showResult(outcome.result);
+      showResult(outcome.result, cruiseKt);
     } catch (error) {
       if (controller !== running) return; // cancelled, or replaced by a newer plan
       showError(error instanceof TypeError
