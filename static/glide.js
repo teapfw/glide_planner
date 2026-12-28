@@ -487,12 +487,35 @@
     }));
   }
 
+  // What the safe path costs. Without weather there is no cruise speed, so only distance is known.
+  function showAdded({ nominal, safe }) {
+    const callout = $("added-time");
+    callout.hidden = !(safe && nominal);
+    if (callout.hidden) return;
+    const signed = (value, digits) => {
+      const text = Math.abs(value).toFixed(digits);
+      return `${+text === 0 ? "" : value < 0 ? "−" : "+"}${text}`;
+    };
+    const nm = safe.length_nm - nominal.length_nm;
+    const distance = `${signed(nm, 1)} nm`, percent = (part, whole) => `${signed(100 * part / whole, 1)}%`;
+    const [big, small] = callout.children;
+    if (safe.wind) {
+      const total = nominal.wind.elapsed.at(-1), minutes = safe.wind.elapsed.at(-1) - total;
+      big.textContent = `${signed(minutes, 0)} min flight time`;
+      small.textContent = `(${percent(minutes, total)}, ${distance}) compared with the nominal path`;
+    } else {
+      big.textContent = `${percent(nm, nominal.length_nm)} flight time`;
+      small.textContent = `(${distance}) compared with the nominal path. Turn on weather to see minutes.`;
+    }
+  }
+
   function showResult(data) {
     paths = data;
     result = data.safe || data.nominal;
     if (data.safe) drawSafePath(data.safe);
     drawGrid(data.grid, result.samples[0][1]);
     showComparison(data);
+    showAdded(data);
     $("glide-which").textContent = data.safe ? " on the safe path" : " on the nominal path";
     $("glide-notes").replaceChildren(...data.notes.map((text) => {
       const item = document.createElement("li");

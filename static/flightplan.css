@@ -48,6 +48,8 @@
 #plan .none { color: #b3392e; }
 #weather-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 #plan #departure { width: 200px; }
+#plan #added-time { margin: 0 0 10px; }
+#plan #added-time strong { font-size: 19px; }
 #plan .safe-key { color: #1d5fa8; }
 #plan .nominal-key { color: #c2189b; }
 .glide-tip { font-weight: 600; white-space: pre; }
