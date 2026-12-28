@@ -138,7 +138,9 @@ class WholeRoute(unittest.TestCase):
             np.testing.assert_allclose(result["local_ft"], table.min(axis=1), atol=1)
             stretch = np.maximum(table[:-1], table[1:])
             self.assertAlmostEqual(result["altitude_ft"], stretch.min(axis=1).max(), delta=1.1)
-            np.testing.assert_allclose(result["wind"]["elapsed"], (hours - hours[0]) * 60, atol=.001)
+            for ft, minutes in zip(result["wind"]["times_ft"], result["wind"]["minutes"]):
+                if minutes and ft == 12000:
+                    np.testing.assert_allclose(minutes, trip.minutes(result["samples"], ft), atol=.01)
 
     def test_planner_uses_the_same_altitudes(self):
         for wind in (changing, self.storm):
@@ -171,6 +173,42 @@ class WholeRoute(unittest.TestCase):
         self.assertAlmostEqual(hours[-1] - hours[0], samples[-1][2] / 70, 3)
         crosswind = flight(lambda lat, lon, hour, ft: (np.zeros_like(ft), np.full_like(ft, 60.0)), cruise=100)
         self.assertAlmostEqual(np.ptp(crosswind.hours(samples)), samples[-1][2] / 80, 2)
+
+
+    def test_minutes_against_a_flight_flown_step_by_step(self):
+        samples = glide.sample_route(ROUTE)
+        for scale, cruise in ((1, 110), (1.6, 90)):  # the second has long stretches of slow progress
+            wind = lambda lat, lon, hour, ft: tuple(-scale * v for v in changing(lat, lon, hour, ft))
+            trip = winds.Flight(forecast(wind, 24), START + timedelta(minutes=30), cruise, 70)
+            for ft in (3000, 9000, 14500):
+                hour, slowest = .5, 999
+                for (lat, lon, nm), (lat2, lon2, nm2) in zip(samples, samples[1:]):
+                    a, b = Point("", lat, lon), Point("", lat2, lon2)
+                    course = math.radians(true_course(a, b))
+                    for k in range(4):
+                        t = (k + .5) / 4
+                        east, north = (float(v) for v in wind(lat + t * (lat2 - lat), lon + t * (lon2 - lon), hour, ft))
+                        # Find the heading whose track is the course.
+                        low, high = -math.pi / 2, math.pi / 2
+                        for _ in range(40):
+                            turn = (low + high) / 2
+                            x, y = cruise * math.sin(course + turn) + east, cruise * math.cos(course + turn) + north
+                            low, high = (low, turn) if x * math.cos(course) - y * math.sin(course) > 0 else (turn, high)
+                        speed = math.hypot(x, y)
+                        slowest = min(slowest, speed)
+                        hour += (nm2 - nm) / 4 / speed
+                self.assertAlmostEqual(trip.minutes(samples, ft)[-1] / ((hour - .5) * 60), 1, 2)
+            if scale > 1:
+                self.assertLess(slowest, .4 * cruise)
+
+    def test_no_minutes_if_the_wind_is_too_strong(self):
+        samples = glide.sample_route([Point("a", 47, 8), Point("b", 47, 9)])
+        for east, north in ((-105, 0), (0, 105), (-90, 0)):  # no progress, off course, too slow for the forecast
+            trip = flight(lambda lat, lon, hour, ft: (np.full_like(ft, east), np.full_like(ft, north)), cruise=100)
+            if east == -90:
+                trip = winds.Flight(forecast(lambda lat, lon, hour, ft: (np.full_like(ft, -90.0), np.zeros_like(ft)), 3), START, 100, 70)
+            self.assertIsNone(trip.minutes(samples, 9000))
+            self.assertTrue(np.isfinite(trip.hours(samples)).all())
 
 
 class Download(unittest.TestCase):

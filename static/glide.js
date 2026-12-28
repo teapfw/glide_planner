@@ -366,10 +366,28 @@
     return spots;
   }
 
+  // Minutes since departure at each sample of a path when cruising at an altitude. Null if the
+  // wind there is too strong to fly it.
+  function clockAt(path, ft) {
+    if (!path.wind) return path.samples.map((sample) => 60 * sample[2] / paths.cruiseKt);
+    const { times_ft: levels, minutes } = path.wind;
+    const k = Math.max(0, Math.min(levels.length - 2, levels.findLastIndex((level) => level <= ft)));
+    const t = (ft - levels[k]) / (levels[k + 1] - levels[k]);
+    const [low, high] = [minutes[k], minutes[k + 1]];
+    if (!low && t < 1 || !high && t > 0) return null;
+    return (low || high).map((_, i) => (low ? low[i] * (1 - t) : 0) + (high ? high[i] * t : 0));
+  }
+
+  const timeEnRoute = (path, ft) => {
+    const clock = path && clockAt(path, ft);
+    return clock ? duration(Math.round(clock.at(-1))) : "–";
+  };
+
   // Share of the flying time on a path with no landing field in reach at a cruise altitude.
   function timeWithout(path, ft) {
-    if (!path) return "–";
-    const { samples, clock } = path;
+    const clock = path && clockAt(path, ft);
+    if (!clock) return "–";
+    const { samples } = path;
     const at = (nm) => {
       const i = Math.max(1, samples.findIndex((sample) => sample[2] >= nm - 1e-9));
       const from = samples[i - 1][2], span = samples[i][2] - from;
@@ -418,6 +436,9 @@
       const nm = spots.reduce((sum, spot) => sum + (spot.kind === kind ? spot.to - spot.from : 0), 0);
       return nm ? `${nm.toFixed(1)} nm (${(100 * nm / result.length_nm).toFixed(0)}%)` : "none of the path";
     };
+    $("time-safe").textContent = timeEnRoute(paths.safe, ft);
+    $("time-nominal").textContent = timeEnRoute(paths.nominal, ft);
+    $("too-windy").hidden = [paths.safe, paths.nominal].every((path) => !path || clockAt(path, ft));
     $("gap-safe").textContent = timeWithout(paths.safe, ft);
     $("gap-nominal").textContent = timeWithout(paths.nominal, ft);
     $("short-text").textContent = `Too low to reach a landing field: ${share("short")}.`;
@@ -470,7 +491,7 @@
       [`Time without a landing field at ${feet(result.altitude_ft)} ft`, (p) => timeWithout(p, result.altitude_ft)],
       ["Average altitude needed", (p) => `${feet(p.average_ft)} ft`],
       ["Distance", (p) => `${p.length_nm.toFixed(1)} nm`],
-      ["Time en route", (p) => duration(Math.round(p.clock.at(-1)))],
+      [`Time en route at ${feet(result.altitude_ft)} ft`, (p) => timeEnRoute(p, result.altitude_ft)],
       ["Added course corrections", (p) => String(p.turns.length)],
     ];
     $("glide-compare").tBodies[0].replaceChildren(...rows.map(([name, value]) => {
@@ -485,7 +506,7 @@
     }));
   }
 
-  // What the safe path costs.
+  // What the safe path costs, with both paths flown at the suggested altitude.
   function showAdded({ nominal, safe }) {
     const callout = $("added-time");
     callout.hidden = !(safe && nominal);
@@ -494,18 +515,18 @@
       const text = Math.abs(value).toFixed(digits);
       return `${+text === 0 ? "" : value < 0 ? "−" : "+"}${text}`;
     };
-    const total = nominal.clock.at(-1), minutes = safe.clock.at(-1) - total;
-    const [big, small] = callout.children;
-    big.textContent = `${signed(minutes, 0)} min (${signed(100 * minutes / total, 1)}%) flight time`;
+    const [big, small] = callout.children, clocks = [safe, nominal].map((path) => clockAt(path, result.altitude_ft));
+    if (clocks.every(Boolean)) {
+      const [mine, total] = clocks.map((clock) => clock.at(-1));
+      big.textContent = `${signed(mine - total, 0)} min (${signed(100 * (mine - total) / total, 1)}%) flight time`;
+    } else {
+      big.textContent = "Too windy to fly at this altitude";
+    }
     small.textContent = `${signed(safe.length_nm - nominal.length_nm, 1)} nm compared with the nominal path`;
   }
 
   function showResult(data, cruiseKt) {
-    // Minutes since departure at each sample. Without wind the ground speed is the cruise speed.
-    for (const path of [data.safe, data.nominal]) {
-      if (path) path.clock = path.wind ? path.wind.elapsed : path.samples.map((sample) => 60 * sample[2] / cruiseKt);
-    }
-    paths = data;
+    paths = { ...data, cruiseKt };
     result = data.safe || data.nominal;
     if (data.safe) drawSafePath(data.safe);
     drawGrid(data.grid, result.samples[0][1]);
@@ -523,9 +544,11 @@
     $("assumed-wind").textContent = wind ? "the forecast winds" : "still air";
     if (wind) {
       map.attributionControl.addAttribution(WIND_CREDIT);
-      const arrival = new Date(new Date(departure.value).getTime() + wind.minutes * 60000);
+      const clock = clockAt(result, result.altitude_ft);
+      const arrival = clock && new Date(new Date(departure.value).getTime() + clock.at(-1) * 60000);
       $("wind-text").textContent = `Forecast wind at ${feet(result.altitude_ft)} ft along the path: ` +
-        `${wind.from_kt}–${wind.to_kt} kt. Arrival about ${arrival.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.`;
+        `${wind.from_kt}–${wind.to_kt} kt.` +
+        (arrival ? ` Arrival about ${arrival.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.` : "");
     }
     // Put each field on the same copy of the world as the part of the path that uses it.
     result.choices.forEach((options, i) => options.forEach(([index]) => {

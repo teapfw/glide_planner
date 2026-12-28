@@ -139,8 +139,12 @@
       </div>
       <table id="cruise-compare">
         <thead><tr><th></th><th class="num safe-key">Safe</th><th class="num nominal-key">Nominal</th></tr></thead>
-        <tbody><tr><td>Time without a landing field</td><td class="num" id="gap-safe"></td><td class="num" id="gap-nominal"></td></tr></tbody>
+        <tbody>
+          <tr><td>Time en route</td><td class="num" id="time-safe"></td><td class="num" id="time-nominal"></td></tr>
+          <tr><td>Time without a landing field</td><td class="num" id="gap-safe"></td><td class="num" id="gap-nominal"></td></tr>
+        </tbody>
       </table>
+      <p id="too-windy" hidden><small>The wind at this altitude is too strong to fly the route at your cruise speed.</small></p>
       <p><small><span class="tape short"></span> <span id="short-text"></span></small></p>
       <p><small><span class="tape"></span> <span id="tight-text"></span></small></p>
       <div class="row"><button type="button" id="cruise-reset">Back to the minimum</button></div>

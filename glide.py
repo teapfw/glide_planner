@@ -224,8 +224,10 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, flo
         east, north = flight.forecast.wind_at([p[0] for p in samples], [p[1] for p in samples], hours, high).T
         speed = np.hypot(east, north)
         result["wind"] = {
-            "minutes": round((hours[-1] - hours[0]) * 60),
-            "elapsed": [round(float(h - hours[0]) * 60, 3) for h in hours],  # minutes, at each sample
+            # Minutes since departure at each sample, for each cruise altitude; None if too windy to fly.
+            "times_ft": list(winds.TIMES_FT),
+            "minutes": [None if times is None else times.round(2).tolist()
+                        for times in (flight.minutes(samples, ft) for ft in winds.TIMES_FT)],
             "from_kt": round(float(speed.min())), "to_kt": round(float(speed.max())),
             "levels": winds.LEVELS.tolist(),
             "tables": [[float(f"{v:.6g}") for v in table.ravel()] for table in tables],

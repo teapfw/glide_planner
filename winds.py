@@ -200,22 +200,44 @@ class Flight:
         self.altitude_ft = altitude_ft  # only decides which wind sets the ground speed
         self.leaves = (departure - forecast.start).total_seconds() / 3600
 
-    def hours(self, samples) -> np.ndarray:
-        """Hours since the start of the forecast at each (lat, lon, nm along) of a route."""
+    def _follow(self, samples, altitude_ft: float, slowest: float) -> tuple[np.ndarray, np.ndarray]:
+        """(hours since the start of the forecast at each sample, ground speed in kt between them).
+
+        Time is counted with at least the ground speed `slowest`. The speeds returned are the true
+        ones, or 0 where the crosswind is too strong to hold the course.
+        """
         lat, lon, nm = np.asarray(samples, float).T
         legs = np.diff(nm)
         a, b = np.radians(lat[:-1]), np.radians(lat[1:])
         turn = np.radians(np.diff(lon))
         course = np.arctan2(np.sin(turn) * np.cos(b), np.cos(a) * np.sin(b) - np.sin(a) * np.cos(b) * np.cos(turn))
+        middle = (lat[:-1] + lat[1:]) / 2, (lon[:-1] + lon[1:]) / 2
         speed = np.full(len(legs), self.cruise_kt)
-        for _ in range(4):  # the wind depends on the time and the time on the wind
-            hours = self.leaves + np.concatenate([[0], np.cumsum(legs / speed)])
-            east, north = self.forecast.wind_at(lat[:-1], lon[:-1], hours[:-1], self.altitude_ft).T
+        for _ in range(6):  # the wind depends on the time and the time on the wind
+            hours = self.leaves + np.concatenate([[0], np.cumsum(legs / np.maximum(speed, slowest))])
+            east, north = self.forecast.wind_at(*middle, (hours[:-1] + hours[1:]) / 2, altitude_ft).T
             along = east * np.sin(course) + north * np.cos(course)
             across = east * np.cos(course) - north * np.sin(course)
-            speed = np.sqrt(np.maximum(0, self.cruise_kt ** 2 - across ** 2)) + along
-            speed = np.maximum(speed, self.cruise_kt * MIN_GROUND_SPEED)
-        return hours
+            speed = np.where(np.abs(across) < self.cruise_kt,
+                             np.sqrt(np.maximum(0, self.cruise_kt ** 2 - across ** 2)) + along, 0)
+        return hours, speed
+
+    def hours(self, samples) -> np.ndarray:
+        """Hours since the start of the forecast at each (lat, lon, nm along) of a route.
+
+        Used to pick the forecast for each place, so it always has an answer.
+        """
+        return self._follow(samples, self.altitude_ft, self.cruise_kt * MIN_GROUND_SPEED)[0]
+
+    def minutes(self, samples, altitude_ft: float) -> np.ndarray | None:
+        """Minutes since departure at each sample when cruising at an altitude.
+
+        None if the wind there is too strong to fly the route, or to finish it within the forecast.
+        """
+        hours, speed = self._follow(samples, altitude_ft, 1.0)
+        if speed.min() < 1 or hours[-1] > self.forecast.winds.shape[2] - 1:
+            return None
+        return (hours - hours[0]) * 60
 
     def tables(self, lat, lon, hours, ratio: float) -> np.ndarray:
         """[place, level, 10]: the integrals from the lowest level up, for a glide from each place.
@@ -234,7 +256,8 @@ class Flight:
         return found * (ratio / self.glide_kt / FT_PER_NM)
 
 
-MIN_GROUND_SPEED = .4  # as a part of the cruise speed: a stronger headwind is not modelled
+MIN_GROUND_SPEED = .25  # average, as a part of the cruise speed: decides how many hours of forecast to get
+TIMES_FT = range(0, 60_001, 1000)  # cruise altitudes that flight times are worked out for
 
 
 def drift(change: np.ndarray, high, low, east, north) -> tuple[np.ndarray, np.ndarray]:
@@ -311,7 +334,7 @@ def in_reach(tables, start, east, north, elevation, ratio: float, altitude) -> n
 
 
 def flight_hours(length_nm: float, cruise_kt: float) -> float:
-    """The longest a route can take, with the strongest headwind that is modelled."""
+    """The longest a route can take, with the strongest headwind that is allowed for."""
     return length_nm / (cruise_kt * MIN_GROUND_SPEED)
 
 
