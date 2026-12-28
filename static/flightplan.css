@@ -1,6 +1,6 @@
 #plan {
   position: absolute; z-index: 1100; inset: 10px auto auto 70px; margin: 0; box-sizing: border-box;
-  width: min(380px, calc(100% - 80px)); max-height: calc(100% - 20px); overflow: auto;
+  width: min(380px, calc(100% - 80px)); max-height: calc(100% - 20px - var(--credits, 18px)); overflow: auto;
   padding: 14px 16px; border: 0; border-radius: 6px; background: #fff; color: #222;
   box-shadow: 0 2px 12px rgba(0, 0, 0, .45);
 }

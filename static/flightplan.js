@@ -197,6 +197,11 @@
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });
 
+  // The dialog ends above the map credits, which must stay visible and can take several lines.
+  const credits = map.attributionControl.getContainer();
+  new ResizeObserver(() => dialog.style.setProperty("--credits", `${credits.offsetHeight}px`)).observe(credits);
+  dialog.show();
+
   // Bring back the last plan without moving the map from where the user left it.
   let saved = null;
   try { saved = localStorage.getItem(PLAN_KEY); } catch { /* storage may be blocked */ }
