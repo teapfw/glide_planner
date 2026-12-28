@@ -15,6 +15,7 @@
   const TAPE_PX = 12, STRIPE_PX = 6; // width of the tape, and of each stripe on it
   const WIND_CREDIT = 'Wind forecast by <a href="https://open-meteo.com">Open-Meteo</a> (CC BY 4.0)';
   const HOVER_PX = 30; // how close the cursor must be to the path
+  const request = window.glideBackend ?? window.fetch; // the static site has no server, see web/engine.js
   const $ = (id) => document.getElementById(id);
   const form = $("aircraft-form"), button = $("glide-run"), bar = $("glide-bar");
   const inputs = {
@@ -66,7 +67,7 @@
     if (!plan || !width.checkValidity()) { corridorLayer.clearLayers(); return; }
     const controller = corridorRequest = new AbortController();
     try {
-      const response = await fetch("/api/corridor", {
+      const response = await request("/api/corridor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
@@ -629,7 +630,7 @@
     bar.removeAttribute("value");
     $("glide-status").textContent = "Starting…";
     try {
-      const response = await fetch("/api/glide", {
+      const response = await request("/api/glide", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,

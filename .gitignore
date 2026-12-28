@@ -4,3 +4,8 @@ tile_cache/
 airport_cache.json
 airspace_cache.json
 __pycache__/
+waypoint_cache_*.json
+site/
+core/target/
+.dev.vars
+.wrangler/

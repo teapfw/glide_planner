@@ -3,6 +3,7 @@
 {
   const PLAN_KEY = "glide-planner-plan";
   const ROUTE_COLOR = "#c2189b";
+  const request = window.glideBackend ?? window.fetch; // the static site has no server, see web/engine.js
   const $ = (id) => document.getElementById(id);
   const dialog = $("plan"), planText = $("plan-text"), loadButton = $("plan-load");
   const routeLayer = L.featureGroup().addTo(map);
@@ -112,7 +113,7 @@
     showError("");
     setBusy(true);
     try {
-      const res = await fetch("/api/flightplan", {
+      const res = await request("/api/flightplan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),

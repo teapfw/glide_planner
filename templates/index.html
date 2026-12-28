@@ -20,12 +20,16 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='flightplan.css') }}">
 </head>
 <body>
-<div id="notice" role="status" {% if has_key %}hidden{% endif %}>
+<div id="notice" role="status" {% if has_key or static_site %}hidden{% endif %}>
+  {%- if static_site -%}
+  <strong>Aviation layer is off:</strong> no source for the OpenAIP charts is set up.
+  {%- else -%}
   {%- if not has_key -%}
   <strong>Aviation layer is off: no OpenAIP API key.</strong>
   Create a free API client in your profile at
   <a href="https://www.openaip.net" target="_blank" rel="noopener">openaip.net</a>,
   put the key in <code>.env</code> as <code>OPENAIP_API_KEY=…</code>, then restart the app.
+  {%- endif -%}
   {%- endif -%}
 </div>
 <div id="stage">
@@ -161,8 +165,19 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+{% if static_site -%}
+<script src="config.js"></script>
+<script src="engine/plan.js"></script>
+<script src="engine/engine.js"></script>
+<script src="engine/tiles.js"></script>
+{% endif -%}
 <script>
+{% if static_site -%}
+const HAS_KEY = Boolean(GLIDE_CONFIG.openaipKey || GLIDE_CONFIG.tileProxy);
+document.getElementById("notice").hidden = HAS_KEY;
+{% else -%}
 const HAS_KEY = {{ has_key | tojson }};
+{% endif -%}
 const MIN_ZOOM = {{ min_zoom }}, MAX_ZOOM = {{ max_zoom }};
 const VIEW_KEY = "glide-planner-view";
 
@@ -199,13 +214,18 @@ async function explainFailure(event) {
   if (checking) return;
   checking = true;
   try {
+    if (event.error instanceof Error) { // the static site knows the reason already
+      notice.textContent = event.error.message;
+      notice.hidden = false;
+      return;
+    }
     const res = await fetch(event.tile.src);
     if (!res.ok) {
       notice.textContent = (await res.json()).error;
       notice.hidden = false;
     }
   } catch {
-    notice.textContent = "The Glide Planner server is not responding. Is app.py still running?";
+    notice.textContent = {% if static_site %}"The aviation charts could not be loaded."{% else %}"The Glide Planner server is not responding. Is app.py still running?"{% endif %};
     notice.hidden = false;
   } finally {
     setTimeout(() => { checking = false; }, 5000);
@@ -213,10 +233,11 @@ async function explainFailure(event) {
 }
 
 function aviationLayer(name) {
-  const layer = L.tileLayer(`/tiles/${name}/{z}/{x}/{y}.png`, {
+  const options = {
     minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, zIndex: 10,
     attribution: 'Aviation data &copy; <a href="https://www.openaip.net">OpenAIP</a> (CC BY-NC 4.0)',
-  });
+  };
+  const layer = {% if static_site %}openaipLayer(options){% else %}L.tileLayer(`/tiles/${name}/{z}/{x}/{y}.png`, options){% endif %};
   layer.on("tileerror", explainFailure);
   layer.on("tileload", () => { if (!checking) notice.hidden = true; });
   return layer;

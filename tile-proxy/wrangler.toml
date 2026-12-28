@@ -1,0 +1,7 @@
+name = "glide-planner-tiles"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# The sites that may use the proxy. The second is serve_site.py, for trying it out.
+ALLOWED_ORIGINS = "https://teapfw.github.io,http://localhost:8051"
