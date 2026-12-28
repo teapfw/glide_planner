@@ -136,6 +136,10 @@
         <input type="range" id="cruise-ft" step="100">
         <output id="cruise-value" for="cruise-ft"></output>
       </div>
+      <table id="cruise-compare">
+        <thead><tr><th></th><th class="num safe-key">Safe</th><th class="num nominal-key">Nominal</th></tr></thead>
+        <tbody><tr><td>Time without a landing field</td><td class="num" id="gap-safe"></td><td class="num" id="gap-nominal"></td></tr></tbody>
+      </table>
       <p><small><span class="tape short"></span> <span id="short-text"></span></small></p>
       <p><small><span class="tape"></span> <span id="tight-text"></span></small></p>
       <div class="row"><button type="button" id="cruise-reset">Back to the minimum</button></div>

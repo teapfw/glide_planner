@@ -52,6 +52,7 @@
   let tapes = []; // the marked parts of the path: [{ parts, stripes }]
   let cruise = null; // the altitude chosen with the slider, and the field for each stretch: { ft, assigned, reached }
   let result = null; // the path the cursor follows: the safe one, or the nominal one if there is none
+  let paths = {}; // both calculated paths, as { safe, nominal }
   let running = null; // AbortController of the calculation in progress
   const feet = (value) => Math.round(value).toLocaleString("en-US");
   const duration = (minutes) => `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
@@ -345,8 +346,7 @@
   }
 
   // The parts of the path where the altitude is too low or only just enough: [{ kind, from, to }].
-  function troubleSpots(ft) {
-    const { samples, local_ft: local, choices } = result;
+  function troubleSpots({ samples, local_ft: local, choices }, ft) {
     const levels = [ft * (1 - TIGHT_SHARE), ft], spots = [];
     for (let i = 0; i + 1 < samples.length; i++) {
       const a = local[i], b = local[i + 1];
@@ -364,6 +364,24 @@
       }
     }
     return spots;
+  }
+
+  // Share of the flying time on a path with no landing field in reach at a cruise altitude.
+  // Without wind the speed is constant, so distance stands in for time.
+  function timeWithout(path, ft) {
+    if (!path) return "–";
+    const { samples, wind } = path;
+    const clock = wind ? wind.elapsed : samples.map((sample) => sample[2]);
+    const at = (nm) => {
+      const i = Math.max(1, samples.findIndex((sample) => sample[2] >= nm - 1e-9));
+      const from = samples[i - 1][2], span = samples[i][2] - from;
+      return clock[i - 1] + (span ? (nm - from) / span : 0) * (clock[i] - clock[i - 1]);
+    };
+    const without = troubleSpots(path, ft + 0.05).filter(({ kind }) => kind === "short")
+      .reduce((sum, { from, to }) => sum + at(to) - at(from), 0);
+    const percent = 100 * without / clock[clock.length - 1];
+    const text = percent > 0 && percent < 0.1 ? "<0.1%" : `${percent.toFixed(percent ? 1 : 0)}%`;
+    return wind && without ? `${text} (${without < 1 ? "<1" : without.toFixed(0)} min)` : text;
   }
 
   function drawTape(spots) {
@@ -396,12 +414,14 @@
     };
     $("cruise-value").textContent = `${feet(ft)} ft`;
 
-    const spots = troubleSpots(ft + 0.05);
+    const spots = troubleSpots(result, ft + 0.05);
     drawTape(spots);
     const share = (kind) => {
       const nm = spots.reduce((sum, spot) => sum + (spot.kind === kind ? spot.to - spot.from : 0), 0);
       return nm ? `${nm.toFixed(1)} nm (${(100 * nm / result.length_nm).toFixed(0)}%)` : "none of the path";
     };
+    $("gap-safe").textContent = timeWithout(paths.safe, ft);
+    $("gap-nominal").textContent = timeWithout(paths.nominal, ft);
     $("short-text").textContent = `Too low to reach a landing field: ${share("short")}.`;
     $("tight-text").textContent =
       `Needs more than ${feet(ft * (1 - TIGHT_SHARE))} ft, the top 10% of this altitude: ${share("tight")}.`;
@@ -449,6 +469,7 @@
   function showComparison({ nominal, safe }) {
     const rows = [
       ["Minimum cruise altitude", (p) => `${feet(p.altitude_ft)} ft`],
+      [`Time without a landing field at ${feet(result.altitude_ft)} ft`, (p) => timeWithout(p, result.altitude_ft)],
       ["Average altitude needed", (p) => `${feet(p.average_ft)} ft`],
       ["Distance", (p) => `${p.length_nm.toFixed(1)} nm`],
       ...((safe || nominal).wind ? [["Time en route", (p) => duration(p.wind.minutes)]] : []),
@@ -467,6 +488,7 @@
   }
 
   function showResult(data) {
+    paths = data;
     result = data.safe || data.nominal;
     if (data.safe) drawSafePath(data.safe);
     drawGrid(data.grid, result.samples[0][1]);

@@ -138,6 +138,7 @@ class WholeRoute(unittest.TestCase):
             np.testing.assert_allclose(result["local_ft"], table.min(axis=1), atol=1)
             stretch = np.maximum(table[:-1], table[1:])
             self.assertAlmostEqual(result["altitude_ft"], stretch.min(axis=1).max(), delta=1.1)
+            np.testing.assert_allclose(result["wind"]["elapsed"], (hours - hours[0]) * 60, atol=.001)
 
     def test_planner_uses_the_same_altitudes(self):
         for wind in (changing, self.storm):

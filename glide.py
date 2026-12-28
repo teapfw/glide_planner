@@ -225,6 +225,7 @@ def calculate(points: list[Point], airports: list[dict], aircraft: Aircraft, flo
         speed = np.hypot(east, north)
         result["wind"] = {
             "minutes": round((hours[-1] - hours[0]) * 60),
+            "elapsed": [round(float(h - hours[0]) * 60, 3) for h in hours],  # minutes, at each sample
             "from_kt": round(float(speed.min())), "to_kt": round(float(speed.max())),
             "levels": winds.LEVELS.tolist(),
             "tables": [[float(f"{v:.6g}") for v in table.ravel()] for table in tables],
