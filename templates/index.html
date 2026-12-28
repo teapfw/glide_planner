@@ -210,6 +210,10 @@ const street = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
 const terrain = L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
   { maxZoom: MAX_ZOOM, attribution: OSM + ', SRTM | &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)' });
 
+// Always shown, because the calculations use this data even when the charts are off.
+map.attributionControl.addAttribution('Aviation data &copy; <a href="https://www.openaip.net">OpenAIP</a>, ' +
+  '<a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>, modified for this app and not certified');
+
 const notice = document.getElementById("notice");
 let checking = false;
 async function explainFailure(event) {
@@ -238,7 +242,6 @@ async function explainFailure(event) {
 function aviationLayer(name) {
   const options = {
     minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, zIndex: 10,
-    attribution: 'Aviation data &copy; <a href="https://www.openaip.net">OpenAIP</a> (CC BY-NC 4.0)',
   };
   const layer = {% if static_site %}openaipLayer(options){% else %}L.tileLayer(`/tiles/${name}/{z}/{x}/{y}.png`, options){% endif %};
   layer.on("tileerror", explainFailure);
