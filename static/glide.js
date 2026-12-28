@@ -667,6 +667,7 @@
 
   function showWeatherFields() {
     $("weather-fields").hidden = $("weather-fields").disabled = !useWeather.checked;
+    speeds.glide_kt.required = useWeather.checked; // only the wind's drift depends on it
     const when = new Date(departure.value);
     $("departure-utc").textContent = (isNaN(when) ? "" : `Departure ${when.toISOString().slice(0, 16).replace("T", " ")} UTC. `) +
       "Your route is sent to Open-Meteo.";

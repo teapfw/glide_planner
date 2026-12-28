@@ -69,6 +69,8 @@
       <div class="fields">
         <label for="glide-ratio">Glide ratio</label>
         <span><input type="number" id="glide-ratio" min="1" max="100" step="any" required> : 1</span>
+        <label for="glide-kt">Best glide speed, indicated</label>
+        <span><input type="number" id="glide-kt" min="20" max="300" step="any"> kt</span>
         <label for="cruise-kt">Cruise speed, true</label>
         <span><input type="number" id="cruise-kt" min="40" max="600" step="any" required> kt</span>
         <label for="landing-ft">Minimum landing distance</label>
@@ -106,8 +108,6 @@
         <div class="fields">
           <label for="departure">Departure, local time</label>
           <span><input type="datetime-local" id="departure" required></span>
-          <label for="glide-kt">Best glide speed, indicated</label>
-          <span><input type="number" id="glide-kt" min="20" max="300" step="any" required> kt</span>
         </div>
         <small id="departure-utc"></small>
       </fieldset>
