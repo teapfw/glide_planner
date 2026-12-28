@@ -1,9 +1,8 @@
 "use strict";
-// Reads, resolves and writes flight plans in the browser. A port of flightplan.py, which has the
+// Reads and resolves flight plans in the browser. A port of flightplan.py, which has the
 // reasoning. tests/web_plan.py compares the two. Defines window.flightPlans.
 window.flightPlans = (() => {
   const MAX_TOKENS = 200, EARTH_NM = 3440.065, OFF_KIND_PENALTY_NM = 30;
-  const FPL_NS = "http://www8.garmin.com/xmlschemas/FlightPlan/v1";
   const FPL_TYPES = { airport: "AIRPORT", vor: "VOR", ndb: "NDB", fix: "INT", user: "USER WAYPOINT" };
   const SPEED_ALT = /^(?:[NK]\d{4}|M\d{3})(?:F\d{3}|A\d{3}|S\d{4}|M\d{4}|VFR)?$/;
   const COORD = /^(\d{2})(?:(\d{2})(?:(\d{2})|(\.\d+))?)?([NS])\/?(\d{3})(?:(\d{2})(?:(\d{2})|(\.\d+))?)?([EW])$/;
@@ -203,7 +202,7 @@ window.flightPlans = (() => {
     return points;
   }
 
-  // Keep the file's positions, but name points OpenAIP knows so they export by name.
+  // Keep the file's positions, but name points OpenAIP knows so the route shows names.
   function matchFilePoints(points, lookup) {
     return points.map((p) => {
       const ident = p.ident.toUpperCase();
@@ -212,39 +211,6 @@ window.flightPlans = (() => {
       const coordinate = formatCoordinate(p.lat, p.lon);
       return { ...p, ident: p.ident || coordinate, token: coordinate };
     });
-  }
-
-  // A unique [identifier, type] per place. Garmin allows 12 letters and digits.
-  function garminNames(points) {
-    const used = new Map();
-    return points.map((p, i) => {
-      let name = [p.ident.toUpperCase(), FPL_TYPES[p.kind]];
-      const place = `${p.lat},${p.lon}`;
-      if (!IDENT.test(name[0]) || (used.get(name.join()) ?? place) !== place) {
-        name = [`WPT${String(i + 1).padStart(3, "0")}`, "USER WAYPOINT"];
-      }
-      used.set(name.join(), place);
-      return name;
-    });
-  }
-
-  function toFpl(points, title) {
-    // Everything written is a number, or was reduced to capitals, digits, spaces and slashes.
-    const tag = (depth, name, value) => `${"  ".repeat(depth)}${value === "" ? `<${name} />` : `<${name}>${value}</${name}>`}`;
-    const table = [], route = [], seen = new Set();
-    garminNames(points).forEach(([ident, type], i) => {
-      if (!seen.has(ident + type)) {
-        seen.add(ident + type);
-        table.push("    <waypoint>", tag(3, "identifier", ident), tag(3, "type", type), tag(3, "country-code", ""),
-          tag(3, "lat", points[i].lat.toFixed(6)), tag(3, "lon", points[i].lon.toFixed(6)), tag(3, "comment", ""), "    </waypoint>");
-      }
-      route.push("    <route-point>", tag(3, "waypoint-identifier", ident), tag(3, "waypoint-type", type),
-        tag(3, "waypoint-country-code", ""), "    </route-point>");
-    });
-    return ['<?xml version="1.0" encoding="utf-8"?>', `<flight-plan xmlns="${FPL_NS}">`,
-      tag(1, "created", `${new Date().toISOString().slice(0, 19)}Z`), "  <waypoint-table>", ...table, "  </waypoint-table>",
-      "  <route>", tag(2, "route-name", title.toUpperCase().replace(/[^A-Z0-9 /]/g, "").slice(0, 25)),
-      tag(2, "flight-plan-index", "1"), ...route, "  </route>", "</flight-plan>", ""].join("\n");
   }
 
   // --- Whole plan ---
@@ -273,24 +239,15 @@ window.flightPlans = (() => {
       throw new PlanError(["A plan needs at least two waypoints that can be placed on the map.", ...warnings].join(" "));
     }
     const tenth = (v) => Math.round(v * 10) / 10;
-    const title = `${points[0].ident} ${points.at(-1).ident}`;
-    // As SkyVector does, leave the first field blank when no speed or altitude is set.
-    const route = `${group} ${tokens.join(" ")}`;
-    const quoted = encodeURIComponent(route).replace(/%2F/g, "/")
-      .replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-    const path = greatCirclePath(points), [lat, lon] = path[Math.floor(path.length / 2)];
     return {
-      route: route.trim(),
-      link: `https://skyvector.com/?ll=${lat.toFixed(5)},${wrap(lon).toFixed(5)}&chart=301&zoom=5&fpl=${quoted}`,
-      title,
+      route: `${group} ${tokens.join(" ")}`.trim(),
       waypoints: points.map((p, i) => ({
         ident: p.ident, name: p.name, kind: p.kind, country: p.country, lat: p.lat, lon: p.lon,
         leg: i ? { nm: tenth(distanceNm(points[i - 1], p)), course: Math.round(trueCourse(points[i - 1], p)) % 360 } : null,
       })),
-      path,
+      path: greatCirclePath(points),
       total_nm: tenth(points.slice(1).reduce((sum, p, i) => sum + distanceNm(points[i], p), 0)),
       warnings,
-      fpl: toFpl(points, title),
     };
   }
 

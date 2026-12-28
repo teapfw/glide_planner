@@ -533,6 +533,7 @@
     drawGrid(data.grid, result.samples[0][1]);
     showComparison(data);
     showAdded(data);
+    $("path-export").hidden = !data.safe;
     $("glide-which").textContent = data.safe ? " on the safe path" : " on the nominal path";
     $("glide-notes").replaceChildren(...data.notes.map((text) => {
       const item = document.createElement("li");
@@ -572,6 +573,78 @@
     setCruise(result.altitude_ft);
     $("glide-result").hidden = false;
     $("glide-result").scrollIntoView({ block: "nearest" });
+  }
+
+  // --- Export ---
+  const FPL_TYPES = { airport: "AIRPORT", vor: "VOR", ndb: "NDB", fix: "INT" };
+
+  // The plan's waypoints and the course corrections of a path, in the order they are flown.
+  function pathPoints({ samples, turns }) {
+    const waypoints = [...plan.waypoints], corrections = turns.map(([lat, lon]) => ({ lat, lon, ident: "", kind: "user" }));
+    const points = [];
+    const isAt = (p, [lat, lon]) => p && Math.abs(p.lat - lat) < 1e-6 && Math.abs(Math.sin((p.lon - lon) * Math.PI / 360)) < 1e-8;
+    for (const sample of samples) { // these include every point where the path can turn
+      while (isAt(waypoints[0], sample)) points.push(waypoints.shift());
+      while (isAt(corrections[0], sample)) points.push(corrections.shift());
+    }
+    if (waypoints.length || corrections.length) throw new Error("The safe path could not be exported.");
+    return points;
+  }
+
+  // A Garmin .fpl file. Everything written is a number, or only capitals, digits and spaces.
+  function toFpl(points) {
+    const names = new Map(), table = [], route = [];
+    points.forEach(({ ident, kind, lat, lon }, i) => {
+      let name = ident.toUpperCase(), type = FPL_TYPES[kind] ?? "USER WAYPOINT";
+      const place = `${lat},${lon}`;
+      // Garmin allows 12 letters and digits, and a name can stand for only one place.
+      if (!/^[A-Z0-9]{2,12}$/.test(name) || (names.get(name + type) ?? place) !== place) {
+        [name, type] = [`WPT${String(i + 1).padStart(3, "0")}`, "USER WAYPOINT"];
+      }
+      if (!names.has(name + type)) {
+        names.set(name + type, place);
+        table.push(`    <waypoint>
+      <identifier>${name}</identifier>
+      <type>${type}</type>
+      <country-code />
+      <lat>${lat.toFixed(6)}</lat>
+      <lon>${lon.toFixed(6)}</lon>
+      <comment />
+    </waypoint>`);
+      }
+      route.push(`    <route-point>
+      <waypoint-identifier>${name}</waypoint-identifier>
+      <waypoint-type>${type}</waypoint-type>
+      <waypoint-country-code />
+    </route-point>`);
+    });
+    return `<?xml version="1.0" encoding="utf-8"?>
+<flight-plan xmlns="http://www8.garmin.com/xmlschemas/FlightPlan/v1">
+  <created>${new Date().toISOString().slice(0, 19)}Z</created>
+  <waypoint-table>
+${table.join("\n")}
+  </waypoint-table>
+  <route>
+    <route-name>SAFE PATH</route-name>
+    <flight-plan-index>1</flight-plan-index>
+${route.join("\n")}
+  </route>
+</flight-plan>
+`;
+  }
+
+  function exportPath() {
+    if (!paths.safe || !plan) return;
+    showError("");
+    try {
+      const link = document.createElement("a"), ends = [plan.waypoints[0], plan.waypoints.at(-1)];
+      link.href = URL.createObjectURL(new Blob([toFpl(pathPoints(paths.safe))], { type: "application/xml" }));
+      link.download = `${ends.map((w) => w.ident.replace(/[^A-Za-z0-9]+/g, "-")).join("-")}-safe-path.fpl`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (error) {
+      showError(error.message);
+    }
   }
 
   // --- Calculation ---
@@ -704,6 +777,7 @@
     $("cruise-ft").value = result.altitude_ft;
     setCruise(result.altitude_ft);
   });
+  $("path-fpl").addEventListener("click", exportPath);
   showGrid.addEventListener("change", () => {
     if (showGrid.checked) gridLayer.addTo(map); else gridLayer.remove();
   });

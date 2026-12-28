@@ -42,17 +42,15 @@ class RouteText(unittest.TestCase):
         text = "N0055A045 EDNY ZUE 4730N00930E LSZH"
         link = ("https://skyvector.com/?ll=47.5,9.5&chart=301&zoom=3"
                 "&fpl=N0055A045%20EDNY%20ZUE%204730N00930E%20LSZH")
-        for source in (text, link, text.lower(), load(text)["link"]):
+        for source in (text, link, text.lower()):
             plan = load(source)
             self.assertEqual(plan["route"], text)
             self.assertEqual(idents(plan), ["EDNY", "ZUE", "4730N00930E", "LSZH"])
             self.assertEqual(plan["warnings"], [])
 
-    def test_no_speed_leaves_a_blank_as_skyvector_does(self):
-        plan = load("EDNY DCT LSZH")
-        self.assertEqual(plan["route"], "EDNY LSZH")
-        self.assertTrue(plan["link"].endswith("&fpl=%20EDNY%20LSZH"))
-        self.assertEqual(load(plan["link"])["route"], "EDNY LSZH")
+    def test_link_without_a_speed(self):
+        self.assertEqual(load("EDNY DCT LSZH")["route"], "EDNY LSZH")
+        self.assertEqual(load("https://skyvector.com/?chart=301&fpl=%20EDNY%20LSZH")["route"], "EDNY LSZH")
 
     def test_speed_change_at_waypoint(self):
         plan = load("EDNY ZUE/N0090A065 LSZH")
@@ -124,6 +122,9 @@ class RouteText(unittest.TestCase):
                 load(bad)
 
 
+FPL_NS = "http://www8.garmin.com/xmlschemas/FlightPlan/v1"
+
+
 def fpl(*waypoints):
     """A Garmin file with (identifier, type, lat, lon) waypoints."""
     table = "".join(
@@ -132,23 +133,20 @@ def fpl(*waypoints):
     route = "".join(
         f"<route-point><waypoint-identifier>{i}</waypoint-identifier><waypoint-type>{t}</waypoint-type>"
         f"<waypoint-country-code/></route-point>" for i, t, _, _ in waypoints)
-    return (f'<?xml version="1.0" encoding="utf-8"?><flight-plan xmlns="{fp.FPL_NS}">'
+    return (f'<?xml version="1.0" encoding="utf-8"?><flight-plan xmlns="{FPL_NS}">'
             f"<waypoint-table>{table}</waypoint-table><route>{route}</route></flight-plan>")
 
 
 class FplFiles(unittest.TestCase):
-    def test_round_trip(self):
-        original = load("EDNY ZUE 473015N0094530E 4730N00930E LSZH")
-        again = load(original["fpl"])
-        self.assertEqual(again["route"], original["route"])
-        for a, b in zip(original["waypoints"], again["waypoints"]):
-            self.assertAlmostEqual(a["lat"], b["lat"], 5)
-            self.assertAlmostEqual(a["lon"], b["lon"], 5)
+    def test_known_places_and_coordinates(self):
+        plan = load(fpl(("EDNY", "AIRPORT", 47.6713, 9.5114), ("ZUE", "VOR", 47.5922, 8.8177),
+                        ("WPT003", "USER WAYPOINT", 47.504167, 9.758333), ("LSZH", "AIRPORT", 47.4581, 8.5481)))
+        self.assertEqual(plan["route"], "EDNY ZUE 473015N0094530E LSZH")
+        self.assertEqual((plan["waypoints"][2]["lat"], plan["waypoints"][2]["lon"]), (47.504167, 9.758333))
 
     def test_same_waypoint_twice(self):
-        original = load("EDNY ZUE EDNY")
-        self.assertEqual(original["fpl"].count("<waypoint>"), 2)
-        self.assertEqual(idents(load(original["fpl"])), ["EDNY", "ZUE", "EDNY"])
+        ends = ("EDNY", "AIRPORT", 47.6713, 9.5114)
+        self.assertEqual(idents(load(fpl(ends, ("ZUE", "VOR", 47.5922, 8.8177), ends))), ["EDNY", "ZUE", "EDNY"])
 
     def test_file_position_wins_over_a_same_named_place(self):
         plan = load(fpl(("KATL", "AIRPORT", 47.5, 9.5), ("LSZH", "AIRPORT", 47.4581, 8.5481)))

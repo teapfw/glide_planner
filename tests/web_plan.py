@@ -26,7 +26,9 @@ ROUTES = [
     "4730N18130E EDNY", "", "  ,", "EDNY", "N0055A045", "https://skyvector.com/?ll=1,2", "NOPE NADA", "http://[bad", " ".join(["EDNY"] * 300),
 ]
 FILES = [
-    load("EDNY ZUE 473015N0094530E 4730N00930E LSZH")["fpl"], load("EDNY ZUE EDNY")["fpl"], "\ufeff \n" + load("EDNY LSZH")["fpl"],
+    fpl(("EDNY", "AIRPORT", 47.6713, 9.5114), ("ZUE", "VOR", 47.5922, 8.8177), ("WPT003", "USER WAYPOINT", 47.504167, 9.758333), ("LSZH", "AIRPORT", 47.4581, 8.5481)),
+    fpl(("EDNY", "AIRPORT", 47.6713, 9.5114), ("ZUE", "VOR", 47.5922, 8.8177), ("EDNY", "AIRPORT", 47.6713, 9.5114)),
+    "\ufeff \n" + fpl(("EDNY", "AIRPORT", 47.6713, 9.5114), ("LSZH", "AIRPORT", 47.4581, 8.5481)),
     fpl(("KATL", "AIRPORT", 47.5, 9.5), ("LSZH", "AIRPORT", 47.4581, 8.5481)), fpl(("RIDGE", "USER WAYPOINT", 47.5, 9.5), ("LSZH", "AIRPORT", 47.4581, 8.5481)),
     fpl(("lower", "ODD", 1, 2), ("A &amp; B", "INT", -1, -2)), fpl(("A1", "AIRPORT", "nan", 1), ("B1", "AIRPORT", 1, 1)), fpl(("A1", "VOR", "", 1), ("B1", "VOR", 1, 1)),
     fpl(("A1", "VOR", 95, 1), ("B1", "VOR", 1, 1)), "<flight-plan", "<kml/>", "<flight-plan/>", '<!DOCTYPE x [<!ENTITY a "b">]><flight-plan/>',
@@ -44,14 +46,9 @@ function differ(a, b, at = "") {
 }
 (async () => {
   const { world, cases } = await (await fetch("cases")).json(), { loadPlan, PlanError } = flightPlans, found = [];
-  const timeless = (text) => text.replace(/<created>.*<.created>/, "");
   for (const { text, expected } of cases) {
     let got;
-    try {
-      got = loadPlan(text, (ident) => world.filter((p) => p.ident === ident));
-      got.fpl = timeless(got.fpl);
-    } catch (error) { got = { error: error instanceof PlanError ? error.message : `CRASHED: ${error.stack}` }; }
-    if (expected.fpl) expected.fpl = timeless(expected.fpl);
+    try { got = loadPlan(text, (ident) => world.filter((p) => p.ident === ident)); } catch (error) { got = { error: error instanceof PlanError ? error.message : `CRASHED: ${error.stack}` }; }
     found.push(...differ(got, expected, JSON.stringify(text.slice(0, 60))));
   }
   document.getElementById("result").textContent = found.length ? `${found.length} differences` : `All ${cases.length} plans agree`;

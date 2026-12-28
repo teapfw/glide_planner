@@ -65,10 +65,6 @@
           <tbody id="plan-legs"></tbody>
         </table>
       </details>
-      <div class="row">
-        <button type="button" id="plan-fpl">Export .fpl</button>
-        <button type="button" id="plan-copy">Copy SkyVector link</button>
-      </div>
     </div>
 
     <h3>2. Aircraft</h3>
@@ -162,6 +158,10 @@
         <tbody id="glide-fields"></tbody>
       </table>
       <small>Move the cursor along the path to see the glide range and landing field at any point.</small>
+      <div id="path-export" hidden>
+        <div class="row"><button type="button" id="path-fpl">Export .fpl</button></div>
+        <small>Saves the safe path, with its course corrections as waypoints. The file does not include an altitude.</small>
+      </div>
     </div>
   </dialog>
 </div>

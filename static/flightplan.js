@@ -178,25 +178,6 @@
   $("plan-close").addEventListener("click", () => dialog.close());
   dialog.addEventListener("keydown", (e) => { if (e.key === "Escape") dialog.close(); });
 
-  $("plan-copy").addEventListener("click", async (e) => {
-    const button = e.currentTarget;
-    try {
-      await navigator.clipboard.writeText(plan.link);
-      button.textContent = "Copied";
-      setTimeout(() => { button.textContent = "Copy SkyVector link"; }, 1500);
-    } catch {
-      window.prompt("Copy this link:", plan.link);
-    }
-  });
-
-  $("plan-fpl").addEventListener("click", () => {
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([plan.fpl], { type: "application/xml" }));
-    link.download = `${plan.title.replace(/[^A-Za-z0-9]+/g, "-")}.fpl`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  });
-
   // The dialog ends above the map credits, which must stay visible and can take several lines.
   const credits = map.attributionControl.getContainer();
   new ResizeObserver(() => dialog.style.setProperty("--credits", `${credits.offsetHeight}px`)).observe(credits);

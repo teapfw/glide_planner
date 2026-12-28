@@ -1,4 +1,4 @@
-"""Read, resolve and write flight plans using SkyVector's conventions.
+"""Read and resolve flight plans using SkyVector's conventions.
 
 SkyVector's native form is a line of text, also carried in its share links:
 
@@ -6,19 +6,17 @@ SkyVector's native form is a line of text, also carried in its share links:
     https://skyvector.com/?ll=...&chart=301&zoom=3&fpl=N0055A045%20EDNY%20...
 
 i.e. an optional speed/altitude group, the departure, the route, the destination.
-SkyVector exports plans as Garmin .fpl files, which can be read and written here.
+SkyVector exports plans as Garmin .fpl files, which can be read here.
 """
 
 import math
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 MAX_TOKENS = 200
 EARTH_NM = 3440.065
-FPL_NS = "http://www8.garmin.com/xmlschemas/FlightPlan/v1"
 FPL_TYPES = {"airport": "AIRPORT", "vor": "VOR", "ndb": "NDB", "fix": "INT", "user": "USER WAYPOINT"}
 
 SPEED_ALT = re.compile(r"(?:[NK]\d{4}|M\d{3})(?:F\d{3}|A\d{3}|S\d{4}|M\d{4}|VFR)?")
@@ -280,7 +278,7 @@ def parse_file(text: str) -> list[Point]:
 
 
 def match_file_points(points: list[Point], lookup) -> list[Point]:
-    """Keep the file's positions, but name points OpenAIP knows so they export by name."""
+    """Keep the file's positions, but name points OpenAIP knows so the route shows names."""
     matched = []
     for p in points:
         ident = p.ident.upper()
@@ -292,53 +290,6 @@ def match_file_points(points: list[Point], lookup) -> list[Point]:
             coordinate = format_coordinate(p.lat, p.lon)
             matched.append(replace(p, ident=p.ident or coordinate, token=coordinate))
     return matched
-
-
-def garmin_names(points: list[Point]) -> list[tuple[str, str]]:
-    """A unique (identifier, type) per place. Garmin allows 12 letters and digits."""
-    used: dict[tuple[str, str], tuple[float, float]] = {}
-    names = []
-    for i, p in enumerate(points, 1):
-        key = (p.ident.upper(), FPL_TYPES[p.kind])
-        place = (p.lat, p.lon)
-        if not IDENT.fullmatch(key[0]) or used.get(key, place) != place:
-            key = (f"WPT{i:03d}", "USER WAYPOINT")
-        used[key] = place
-        names.append(key)
-    return names
-
-
-def _xml(root) -> str:
-    ET.indent(root)
-    return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
-
-
-def _add(parent, tag: str, text: str = "", **attributes):
-    child = ET.SubElement(parent, tag, attributes)
-    child.text = text or None
-    return child
-
-
-def to_fpl(points: list[Point], title: str) -> str:
-    root = ET.Element("flight-plan", xmlns=FPL_NS)
-    _add(root, "created", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-    table, route = _add(root, "waypoint-table"), ET.Element("route")
-    # Garmin allows only capitals, digits, spaces and slashes in a route name.
-    _add(route, "route-name", re.sub(r"[^A-Z0-9 /]", "", title.upper())[:25])
-    _add(route, "flight-plan-index", "1")
-    seen = set()
-    for p, (ident, kind) in zip(points, garmin_names(points)):
-        if (ident, kind) not in seen:
-            seen.add((ident, kind))
-            w = _add(table, "waypoint")
-            for tag, value in (("identifier", ident), ("type", kind), ("country-code", ""),
-                               ("lat", f"{p.lat:.6f}"), ("lon", f"{p.lon:.6f}"), ("comment", "")):
-                _add(w, tag, value)
-        r = _add(route, "route-point")
-        for tag, value in (("identifier", ident), ("type", kind), ("country-code", "")):
-            _add(r, f"waypoint-{tag}", value)
-    root.append(route)
-    return _xml(root)
 
 
 # --- Whole plan -----------------------------------------------------------
@@ -378,23 +329,14 @@ def load_plan(text: str, lookup, prefetch=lambda idents: None) -> dict:
         {"nm": round(distance_nm(a, b), 1), "course": round(true_course(a, b)) % 360}
         for a, b in zip(points, points[1:])
     ]
-    title = f"{points[0].ident} {points[-1].ident}"
-    # As SkyVector does, leave the first field blank when no speed or altitude is set.
-    route = f"{group} {' '.join(tokens)}"
-    middle = great_circle_path(points)
-    lat, lon = middle[len(middle) // 2]
     return {
-        "route": route.strip(),
-        "link": (f"https://skyvector.com/?ll={lat:.5f},{(lon + 180) % 360 - 180:.5f}"
-                 f"&chart=301&zoom=5&fpl={quote(route)}"),
-        "title": title,
+        "route": f"{group} {' '.join(tokens)}".strip(),
         "waypoints": [
             {"ident": p.ident, "name": p.name, "kind": p.kind, "country": p.country,
              "lat": p.lat, "lon": p.lon, "leg": leg}
             for p, leg in zip(points, legs)
         ],
-        "path": middle,
+        "path": great_circle_path(points),
         "total_nm": round(sum(distance_nm(a, b) for a, b in zip(points, points[1:])), 1),
         "warnings": warnings,
-        "fpl": to_fpl(points, title),
     }
