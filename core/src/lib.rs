@@ -1,4 +1,5 @@
-//! The calculations of Glide Planner. The Python modules of the same names are the reference.
+//! The calculations of Glide Planner. The Python modules of the same names in
+//! tests/reference are what the tests compare them with, and explain the reasoning.
 //!
 //! The caller writes numbers to the buffer that input() or input32() returns, calls a function, and
 //! reads what it left in output() or output32(). A function returns the count of numbers there, or

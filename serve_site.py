@@ -1,4 +1,4 @@
-"""Try the static site from build_site.py on this computer.
+"""Try the site from build_site.py on this computer.
 
 Run:  .venv\\Scripts\\python.exe serve_site.py
 
@@ -66,7 +66,7 @@ def main() -> None:
     key = os.environ.get("OPENAIP_API_KEY", "").strip()
     config = {"tileProxy": args.proxy.rstrip("/")} if args.proxy else {"tileProxy": "", "openaipKey": key}
     url = f"http://localhost:{args.port}"
-    print(f"Static Glide Planner: {url}  (Ctrl+C to stop)")
+    print(f"Glide Planner: {url}  (Ctrl+C to stop)")
     print(f"Charts: {f'through {args.proxy}' if args.proxy else 'straight from OpenAIP' if key else 'off, no key in .env'}")
     if not args.no_browser:
         threading.Timer(1, webbrowser.open, [url]).start()

@@ -1,5 +1,5 @@
 "use strict";
-// Reads and resolves flight plans in the browser. A port of flightplan.py, which has the
+// Reads and resolves flight plans in the browser. A port of tests/reference/flightplan.py, which has the
 // reasoning. tests/web_plan.py compares the two. Defines window.flightPlans.
 window.flightPlans = (() => {
   const MAX_TOKENS = 200, EARTH_NM = 3440.065, OFF_KIND_PENALTY_NM = 30;

@@ -3,7 +3,7 @@
 {
   const PLAN_KEY = "glide-planner-plan";
   const ROUTE_COLOR = "#c2189b";
-  const request = window.glideBackend ?? window.fetch; // the static site has no server, see web/engine.js
+  const request = window.glideBackend; // used like fetch(), see web/engine.js
   const $ = (id) => document.getElementById(id);
   const dialog = $("plan"), planText = $("plan-text"), loadButton = $("plan-load");
   const routeLayer = L.featureGroup().addTo(map);
@@ -131,7 +131,7 @@
       if (mine !== latest) return;
       clearPlan(); // never leave an old route up beside new text
       showError(error instanceof TypeError
-        ? "The Glide Planner server is not responding. Is app.py still running?"
+        ? "The data for this could not be loaded. Check your connection and try again."
         : error.message);
       if (!dialog.open) dialog.show();
     } finally {

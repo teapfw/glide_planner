@@ -18,23 +18,12 @@
   .panel label { display: flex; align-items: center; gap: 8px; }
   .coords { font-variant-numeric: tabular-nums; }
 </style>
-<link rel="stylesheet" href="{{ url_for('static', filename='flightplan.css') }}">
+<link rel="stylesheet" href="static/flightplan.css">
 </head>
 <body>
 <p id="disclaimer" role="note"><strong>For exploratory and simulation purposes only.</strong>
   Not to be used for primary navigation or flight planning.</p>
-<div id="notice" role="status" {% if has_key or static_site %}hidden{% endif %}>
-  {%- if static_site -%}
-  <strong>Aviation layer is off:</strong> no source for the OpenAIP charts is set up.
-  {%- else -%}
-  {%- if not has_key -%}
-  <strong>Aviation layer is off: no OpenAIP API key.</strong>
-  Create a free API client in your profile at
-  <a href="https://www.openaip.net" target="_blank" rel="noopener">openaip.net</a>,
-  put the key in <code>.env</code> as <code>OPENAIP_API_KEY=…</code>, then restart the app.
-  {%- endif -%}
-  {%- endif -%}
-</div>
+<div id="notice" role="status" hidden><strong>Aviation layer is off:</strong> no source for the OpenAIP charts is set up.</div>
 <div id="stage">
   <div id="map"></div>
   <dialog id="plan" aria-labelledby="plan-title">
@@ -168,20 +157,14 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-{% if static_site -%}
 <script src="config.js"></script>
 <script src="engine/plan.js"></script>
 <script src="engine/engine.js"></script>
 <script src="engine/tiles.js"></script>
-{% endif -%}
 <script>
-{% if static_site -%}
-const HAS_KEY = Boolean(GLIDE_CONFIG.openaipKey || GLIDE_CONFIG.tileProxy);
-document.getElementById("notice").hidden = HAS_KEY;
-{% else -%}
-const HAS_KEY = {{ has_key | tojson }};
-{% endif -%}
-const MIN_ZOOM = {{ min_zoom }}, MAX_ZOOM = {{ max_zoom }};
+const HAS_CHARTS = Boolean(GLIDE_CONFIG.openaipKey || GLIDE_CONFIG.tileProxy);
+document.getElementById("notice").hidden = HAS_CHARTS;
+const MIN_ZOOM = 2, MAX_ZOOM = 17;
 const VIEW_KEY = "glide-planner-view";
 
 // Reopen where the user left off.
@@ -217,11 +200,11 @@ map.attributionControl.addAttribution('Aviation data &copy; <a href="https://www
 const notice = document.getElementById("notice");
 let checking = false;
 async function explainFailure(event) {
-  // <img> errors carry no detail, so ask the server why, one request at a time.
+  // <img> errors carry no detail, so ask the proxy why, one request at a time.
   if (checking) return;
   checking = true;
   try {
-    if (event.error instanceof Error) { // the static site knows the reason already
+    if (event.error instanceof Error) { // tiles.js knows the reason already
       notice.textContent = event.error.message;
       notice.hidden = false;
       return;
@@ -232,26 +215,23 @@ async function explainFailure(event) {
       notice.hidden = false;
     }
   } catch {
-    notice.textContent = {% if static_site %}"The aviation charts could not be loaded."{% else %}"The Glide Planner server is not responding. Is app.py still running?"{% endif %};
+    notice.textContent = "The aviation charts could not be loaded.";
     notice.hidden = false;
   } finally {
     setTimeout(() => { checking = false; }, 5000);
   }
 }
 
-function aviationLayer(name) {
-  const options = {
-    minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, zIndex: 10,
-  };
-  const layer = {% if static_site %}openaipLayer(options){% else %}L.tileLayer(`/tiles/${name}/{z}/{x}/{y}.png`, options){% endif %};
+function aviationLayer() {
+  const layer = openaipLayer({ minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, zIndex: 10 });
   layer.on("tileerror", explainFailure);
   layer.on("tileload", () => { if (!checking) notice.hidden = true; });
   return layer;
 }
 
 const overlays = {};
-if (HAS_KEY) {
-  const charts = aviationLayer("openaip").addTo(map);
+if (HAS_CHARTS) {
+  const charts = aviationLayer().addTo(map);
   overlays["OpenAIP charts"] = charts;
 
   const opacity = L.control({ position: "topright" });
@@ -283,7 +263,7 @@ coords.onAdd = () => {
 };
 coords.addTo(map);
 </script>
-<script src="{{ url_for('static', filename='glide.js') }}"></script>
-<script src="{{ url_for('static', filename='flightplan.js') }}"></script>
+<script src="static/glide.js"></script>
+<script src="static/flightplan.js"></script>
 </body>
 </html>

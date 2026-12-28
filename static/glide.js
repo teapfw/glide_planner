@@ -15,7 +15,7 @@
   const TAPE_PX = 12, STRIPE_PX = 6; // width of the tape, and of each stripe on it
   const WIND_CREDIT = 'Wind forecast by <a href="https://open-meteo.com">Open-Meteo</a> (CC BY 4.0)';
   const HOVER_PX = 30; // how close the cursor must be to the path
-  const request = window.glideBackend ?? window.fetch; // the static site has no server, see web/engine.js
+  const request = window.glideBackend; // used like fetch(), see web/engine.js
   const $ = (id) => document.getElementById(id);
   const form = $("aircraft-form"), button = $("glide-run"), bar = $("glide-bar");
   const inputs = {
@@ -133,7 +133,7 @@
     return elevation(i) + t * (elevation(other) - elevation(i));
   }
 
-  // --- Glides in the wind (see winds.py for the reasoning) ---
+  // --- Glides in the wind (see tests/reference/winds.py for the reasoning) ---
   // A row of the wind table a fraction t along stretch i, at some altitude.
   function windRow(i, t, ft) {
     const { levels, tables } = result.wind;
@@ -733,7 +733,7 @@ ${route.join("\n")}
     } catch (error) {
       if (controller !== running) return; // cancelled, or replaced by a newer plan
       showError(error instanceof TypeError
-        ? "The Glide Planner server is not responding. Is app.py still running?" : error.message);
+        ? "The data for this could not be loaded. Check your connection and try again." : error.message);
     } finally {
       if (controller === running) setRunning(null);
     }

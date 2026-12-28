@@ -1,5 +1,5 @@
 "use strict";
-// Stands in for app.py on the static site: answers the page's /api/ requests in the browser.
+// Answers the page's /api/ requests in the browser. There is no server.
 // The calculations are in the Rust core, which runs in several workers. All of them prepare the
 // same leg, then share out its altitudes and edges. The first one, the lead, collects the edges
 // and finds the path. Defines window.glideBackend, which is used like fetch().
@@ -198,7 +198,7 @@
     return 2 * NM * Math.asin(Math.min(1, Math.sqrt(h)));
   }
 
-  // --- Weather, as in winds.py ---
+  // --- Weather, as in tests/reference/winds.py ---
   const forecasts = new Map(); // "lat,lon" -> { saved, start, end, item }
   const hourText = (time) => new Date(time).toISOString().slice(0, 16);
 
@@ -279,7 +279,7 @@
   }
 
   // --- Results ---
-  // Turns the numbers from the core into what glide.calculate returns in Python.
+  // Turns the numbers from the core into what glide.calculate returns in tests/reference/glide.py.
   function unpack(data, airports, { safeRatio, unpaved }, turns) {
     let at = 0;
     const next = () => data[at++], take = (n) => Array.from(data.subarray(at, at += n));
