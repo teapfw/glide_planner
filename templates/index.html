@@ -10,6 +10,7 @@
   html, body { height: 100%; margin: 0; }
   body { display: flex; flex-direction: column; font: 14px/1.45 system-ui, sans-serif; }
   #notice { padding: 10px 16px; background: #fff3cd; color: #533f03; border-bottom: 1px solid #e6d28a; }
+  #disclaimer { margin: 0; padding: 6px 16px; background: #7a1f16; color: #fff; text-align: center; }
   #notice[hidden] { display: none; }
   #stage { position: relative; flex: 1; min-height: 0; }
   #map { height: 100%; }
@@ -20,6 +21,8 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='flightplan.css') }}">
 </head>
 <body>
+<p id="disclaimer" role="note"><strong>Alpha release, for exploratory purposes only.</strong>
+  Not to be used for primary navigation or flight planning.</p>
 <div id="notice" role="status" {% if has_key or static_site %}hidden{% endif %}>
   {%- if static_site -%}
   <strong>Aviation layer is off:</strong> no source for the OpenAIP charts is set up.
